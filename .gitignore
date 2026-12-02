@@ -1,3 +1,7 @@
 /datasets/
-/docs/
 /__pycache__/
+/runs/
+*.py[cod]
+docs/*
+!docs/progress/
+!docs/progress/**

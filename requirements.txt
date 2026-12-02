@@ -1,0 +1,8 @@
+# Tested in the repository's mssnet Conda environment (Python 3.13, CPU host).
+torch>=2.5
+numpy>=2.0
+pandas>=2.2
+scipy>=1.13
+wfdb>=4.1
+scikit-learn>=1.5
+pytest>=8.0

@@ -1,0 +1,125 @@
+"""Evaluate a saved MSS-Net checkpoint on PTB-XL fold 10."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from dataloader import DEFAULT_LABELS, create_dataloaders
+from models import MSS_net
+from options import build_parser
+from train_interface import resolve_device
+from utils.metrics import compute_multilabel_metrics
+
+
+def write_prediction_outputs(
+    output_prefix: str | Path,
+    record_ids,
+    targets: np.ndarray,
+    probabilities: np.ndarray,
+    labels=DEFAULT_LABELS,
+    threshold: float = 0.5,
+) -> tuple[Path, Path]:
+    """Write per-record targets, probabilities, and predictions plus metrics."""
+    output_prefix = Path(output_prefix)
+    output_prefix.parent.mkdir(parents=True, exist_ok=True)
+    targets = np.asarray(targets)
+    probabilities = np.asarray(probabilities)
+    predictions = (probabilities >= threshold).astype(np.int32)
+    table = {"ecg_id": [int(value) for value in record_ids]}
+    for index, label in enumerate(labels):
+        table[f"{label}_true"] = targets[:, index].astype(int)
+        table[f"{label}_probability"] = probabilities[:, index]
+        table[f"{label}_prediction"] = predictions[:, index]
+    csv_path = output_prefix.with_suffix(".csv")
+    json_path = output_prefix.with_suffix(".json")
+    pd.DataFrame(table).to_csv(csv_path, index=False)
+    summary = {
+        "split": "test",
+        "fold": 10,
+        "record_count": len(record_ids),
+        "labels": list(labels),
+        "threshold": threshold,
+        "metrics": compute_multilabel_metrics(targets, probabilities, labels, threshold),
+    }
+    with json_path.open("w", encoding="utf-8") as stream:
+        json.dump(summary, stream, indent=2, allow_nan=False)
+    return csv_path, json_path
+
+
+@torch.no_grad()
+def main(argv=None) -> int:
+    parser = build_parser("Run MSS-Net inference on the official PTB-XL test fold")
+    parser.add_argument(
+        "--output-prefix", type=Path, default=Path("runs/mssnet/test_predictions")
+    )
+    args = parser.parse_args(argv)
+    if args.checkpoint is None:
+        parser.error("--checkpoint is required")
+    if args.max_test_batches is not None and args.max_test_batches <= 0:
+        parser.error("--max-test-batches must be positive")
+    device = resolve_device(args.device)
+    checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    if checkpoint.get("labels") != list(DEFAULT_LABELS):
+        raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
+    saved_config = checkpoint.get("config", {})
+    samples = int(saved_config.get("samples", args.samples))
+    base_dim = int(saved_config.get("base_dim", args.base_dim))
+    _, _, test_loader = create_dataloaders(
+        args.data_root,
+        batch_size=args.batch_size,
+        samples=samples,
+        num_workers=args.num_workers,
+        seed=args.seed,
+        max_test_records=args.max_test_records,
+    )
+    model = MSS_net(nOUT=len(DEFAULT_LABELS), base_dim=base_dim).to(device)
+    model.load_state_dict(checkpoint["model"])
+    model.eval()
+
+    ids, targets_all, probabilities_all = [], [], []
+    for batch_index, (inputs, targets, record_ids) in enumerate(test_loader):
+        if args.max_test_batches is not None and batch_index >= args.max_test_batches:
+            break
+        logits = model(inputs.to(device))
+        ids.extend(int(value) for value in record_ids)
+        targets_all.append(targets.numpy())
+        probabilities_all.append(torch.sigmoid(logits).cpu().numpy())
+    if not ids:
+        raise RuntimeError("No test records were evaluated; check fold 10 and smoke limits")
+
+    targets = np.concatenate(targets_all)
+    probabilities = np.concatenate(probabilities_all)
+    output_prefix = args.output_prefix
+    if not output_prefix.is_absolute():
+        output_prefix = Path.cwd() / output_prefix
+    csv_path, json_path = write_prediction_outputs(
+        output_prefix, ids, targets, probabilities, DEFAULT_LABELS, args.threshold
+    )
+    summary = {
+        "checkpoint": str(args.checkpoint.resolve()),
+        "split": "test",
+        "fold": 10,
+        "record_count": len(ids),
+        "device": str(device),
+        "labels": list(DEFAULT_LABELS),
+        "threshold": args.threshold,
+        "smoke_max_test_batches": args.max_test_batches,
+    }
+    with json_path.open("r", encoding="utf-8") as stream:
+        output_summary = json.load(stream)
+    output_summary.update(summary)
+    with json_path.open("w", encoding="utf-8") as stream:
+        json.dump(output_summary, stream, indent=2, allow_nan=False)
+    print(f"Evaluated {len(ids)} fold-10 records on {device}")
+    print(f"Predictions: {csv_path}")
+    print(f"Metrics: {json_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
