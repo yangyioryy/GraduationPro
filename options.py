@@ -29,6 +29,14 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="auto", help="auto, cpu, or a torch device string")
     parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--log-every-steps", type=int, default=20,
+        help="Print and append training progress every N batches",
+    )
+    parser.add_argument(
+        "--checkpoint-every-steps", type=int, default=100,
+        help="Save a resumable last.pt checkpoint every N training batches",
+    )
     parser.add_argument("--max-train-records", type=int, default=None)
     parser.add_argument("--max-valid-records", type=int, default=None)
     parser.add_argument("--max-test-records", type=int, default=None)

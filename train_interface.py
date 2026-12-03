@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import signal
 import time
 from pathlib import Path
 
@@ -41,29 +42,175 @@ def _batches(loader, limit):
         yield batch
 
 
-def _run_train_epoch(model, loader, optimizer, criterion, device, max_batches=None):
+class TrainingInterrupted(Exception):
+    """Raised after a requested stop has reached a safe checkpoint boundary."""
+
+
+def _capture_rng_state():
+    state = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def _restore_rng_state(state) -> None:
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"].cpu())
+    if "cuda" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([item.cpu() for item in state["cuda"]])
+
+
+def _append_jsonl(path: Path, result: dict) -> None:
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(result, allow_nan=False) + "\n")
+        stream.flush()
+
+
+def _run_train_epoch(
+    model,
+    loader,
+    optimizer,
+    criterion,
+    device,
+    max_batches=None,
+    *,
+    epoch=1,
+    total_epochs=1,
+    progress_state=None,
+    log_every_steps=20,
+    checkpoint_every_steps=100,
+    log_path=None,
+    checkpoint_callback=None,
+    stop_requested=None,
+):
     model.train()
-    losses = []
-    for inputs, targets, _ in _batches(loader, max_batches):
+    total_batches = min(len(loader), max_batches) if max_batches is not None else len(loader)
+    if total_batches <= 0:
+        raise RuntimeError("Training loader produced no batches; check fold and smoke limits")
+    if log_every_steps <= 0 or checkpoint_every_steps <= 0:
+        raise ValueError("log and checkpoint intervals must be positive")
+
+    if progress_state is None:
+        generator = getattr(loader, "generator", None)
+        progress_state = {
+            "epoch": epoch,
+            "epoch_complete": False,
+            "next_batch": 0,
+            "loss_sum": 0.0,
+            "loss_count": 0,
+            "elapsed_seconds": 0.0,
+            "train_loader_generator_state": generator.get_state().clone()
+            if generator is not None else None,
+        }
+    start_batch = int(progress_state.get("next_batch", 0))
+    if not 0 <= start_batch <= total_batches:
+        raise ValueError(
+            f"Checkpoint batch {start_batch} is outside this epoch's {total_batches} batches"
+        )
+    loss_sum = float(progress_state.get("loss_sum", 0.0))
+    loss_count = int(progress_state.get("loss_count", 0))
+    previous_elapsed = float(progress_state.get("elapsed_seconds", 0.0))
+    session_started = time.perf_counter()
+    iterator = iter(loader)
+    batch_ready_at = time.perf_counter()
+
+    for batch_index, batch in enumerate(iterator):
+        if batch_index >= total_batches:
+            break
+        batch_started = batch_ready_at
+        if batch_index < start_batch:
+            batch_ready_at = time.perf_counter()
+            continue
+
+        inputs, targets, _ = batch
         inputs, targets = inputs.to(device), targets.to(device)
         optimizer.zero_grad(set_to_none=True)
         logits = model(inputs)
         loss = criterion(logits, targets)
         if not torch.isfinite(loss):
             raise RuntimeError("Training loss became non-finite")
+        batch_loss = float(loss.detach().cpu())
         loss.backward()
         optimizer.step()
-        losses.append(float(loss.detach().cpu()))
-    if not losses:
+        loss_sum += batch_loss
+        loss_count += 1
+
+        step = batch_index + 1
+        elapsed = time.perf_counter() - session_started
+        epoch_elapsed = previous_elapsed + elapsed
+        processed_this_session = max(step - start_batch, 1)
+        seconds_per_batch = elapsed / processed_this_session
+        remaining = max(total_batches - step, 0)
+        progress_state.update(
+            {
+                "epoch": epoch,
+                "epoch_complete": False,
+                "next_batch": step,
+                "loss_sum": loss_sum,
+                "loss_count": loss_count,
+                "elapsed_seconds": epoch_elapsed,
+            }
+        )
+
+        should_log = step % log_every_steps == 0 or step == total_batches
+        should_checkpoint = step % checkpoint_every_steps == 0 or step == total_batches
+        if should_log:
+            average_loss = loss_sum / loss_count
+            batch_seconds = time.perf_counter() - batch_started
+            speed = processed_this_session / max(elapsed, 1e-9)
+            eta_seconds = remaining * seconds_per_batch
+            record = {
+                "event": "batch",
+                "epoch": epoch,
+                "total_epochs": total_epochs,
+                "batch": step,
+                "total_batches": total_batches,
+                "batch_loss": batch_loss,
+                "train_loss_running": average_loss,
+                "batch_seconds": batch_seconds,
+                "elapsed_seconds": epoch_elapsed,
+                "batches_per_second": speed,
+                "eta_seconds": eta_seconds,
+                "device": str(device),
+            }
+            print(
+                f"epoch {epoch}/{total_epochs} batch {step}/{total_batches}: "
+                f"loss={batch_loss:.5f} avg_loss={average_loss:.5f} "
+                f"elapsed={epoch_elapsed:.1f}s speed={speed:.2f} batch/s "
+                f"ETA={eta_seconds:.1f}s device={device}",
+                flush=True,
+            )
+            if log_path is not None:
+                _append_jsonl(log_path, record)
+
+        if should_checkpoint and checkpoint_callback is not None:
+            checkpoint_callback(progress_state)
+
+        batch_ready_at = time.perf_counter()
+        if stop_requested is not None and stop_requested():
+            if checkpoint_callback is not None and not should_checkpoint:
+                checkpoint_callback(progress_state)
+            raise TrainingInterrupted("Stop requested after saving the current batch")
+
+    if loss_count == 0:
         raise RuntimeError("Training loader produced no batches; check fold and smoke limits")
-    return float(np.mean(losses))
+    if int(progress_state.get("next_batch", 0)) != total_batches:
+        raise RuntimeError("Training loader ended before the requested batches were processed")
+    return loss_sum / loss_count
 
 
 @torch.no_grad()
-def _run_validation(model, loader, criterion, device, max_batches=None):
+def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None):
     model.eval()
     losses, targets_all, probs_all = [], [], []
     for inputs, targets, _ in _batches(loader, max_batches):
+        if stop_requested is not None and stop_requested():
+            raise TrainingInterrupted("Stop requested during validation")
         inputs, targets = inputs.to(device), targets.to(device)
         logits = model(inputs)
         losses.append(float(criterion(logits, targets).cpu()))
@@ -78,18 +225,35 @@ def _run_validation(model, loader, criterion, device, max_batches=None):
     )
 
 
-def _save_checkpoint(path, model, optimizer, scheduler, epoch, best_metric, config):
+def _save_checkpoint(
+    path, model, optimizer, scheduler, epoch, best_metric, config, progress_state=None
+):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
+    progress = progress_state or {
+        "epoch": epoch,
+        "epoch_complete": True,
+        "next_batch": 0,
+        "loss_sum": 0.0,
+        "loss_count": 0,
+        "elapsed_seconds": 0.0,
+        "train_loader_generator_state": None,
+    }
     torch.save(
         {
+            "checkpoint_version": 2,
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(),
-            "epoch": epoch,
+            "epoch": int(progress.get("epoch", epoch)),
             "best_metric": best_metric,
             "labels": list(DEFAULT_LABELS),
             "config": config,
+            "training_progress": {
+                key: value.clone() if isinstance(value, torch.Tensor) else value
+                for key, value in progress.items()
+            },
+            "rng_state": _capture_rng_state(),
         },
         temporary,
     )
@@ -106,6 +270,8 @@ def main(argv=None) -> int:
         raise SystemExit("--max-train-batches must be positive")
     if args.max_valid_batches is not None and args.max_valid_batches <= 0:
         raise SystemExit("--max-valid-batches must be positive")
+    if args.log_every_steps <= 0 or args.checkpoint_every_steps <= 0:
+        raise SystemExit("--log-every-steps and --checkpoint-every-steps must be positive")
 
     seed_everything(args.seed)
     device = resolve_device(args.device)
@@ -130,6 +296,7 @@ def main(argv=None) -> int:
     )
     start_epoch = 1
     best_metric = float("-inf")
+    resume_progress = None
     if args.checkpoint:
         checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
         if checkpoint.get("labels") != list(DEFAULT_LABELS):
@@ -138,7 +305,18 @@ def main(argv=None) -> int:
         optimizer.load_state_dict(checkpoint["optimizer"])
         if "scheduler" in checkpoint:
             scheduler.load_state_dict(checkpoint["scheduler"])
-        start_epoch = int(checkpoint["epoch"]) + 1
+        saved_progress = checkpoint.get("training_progress", {})
+        epoch_complete = bool(saved_progress.get("epoch_complete", True))
+        if epoch_complete:
+            start_epoch = int(checkpoint["epoch"]) + 1
+        else:
+            start_epoch = int(checkpoint["epoch"])
+            resume_progress = dict(saved_progress)
+        loader_state = saved_progress.get("train_loader_generator_state")
+        if loader_state is not None:
+            train_loader.generator.set_state(loader_state.cpu())
+        if checkpoint.get("rng_state") is not None:
+            _restore_rng_state(checkpoint["rng_state"])
         best_metric = float(checkpoint.get("best_metric", best_metric))
 
     config = {
@@ -158,42 +336,165 @@ def main(argv=None) -> int:
             "valid_batches": args.max_valid_batches,
         },
     }
+    config["progress"] = {
+        "log_every_steps": args.log_every_steps,
+        "checkpoint_every_steps": args.checkpoint_every_steps,
+    }
     log_path = args.output_dir / "train_log.jsonl"
-    for epoch in range(start_epoch, args.epochs + 1):
-        started = time.perf_counter()
-        train_loss = _run_train_epoch(
-            model, train_loader, optimizer, criterion, device, args.max_train_batches
-        )
-        valid_loss, targets, probabilities = _run_validation(
-            model, valid_loader, criterion, device, args.max_valid_batches
-        )
-        metrics = compute_multilabel_metrics(targets, probabilities)
-        scheduler.step()
-        val_ap = metrics["macro_average_precision"]
-        score = float(val_ap) if val_ap is not None else -valid_loss
-        if score > best_metric:
-            best_metric = score
-            _save_checkpoint(
-                args.output_dir / "best.pt", model, optimizer, scheduler, epoch, best_metric, config
+    current_progress = None
+    stop_state = {"requested": False}
+    previous_sigint_handler = signal.getsignal(signal.SIGINT)
+
+    def request_stop(_signum, _frame):
+        stop_state["requested"] = True
+        print("\nCtrl+C received; saving after the current batch...", flush=True)
+
+    signal.signal(signal.SIGINT, request_stop)
+    try:
+        for epoch in range(start_epoch, args.epochs + 1):
+            started = time.perf_counter()
+            if resume_progress is not None and epoch == start_epoch:
+                current_progress = dict(resume_progress)
+                current_progress["epoch"] = epoch
+                current_progress["epoch_complete"] = False
+                saved_generator_state = current_progress.get("train_loader_generator_state")
+                if saved_generator_state is not None:
+                    train_loader.generator.set_state(saved_generator_state.cpu())
+                resume_progress = None
+            else:
+                current_progress = {
+                    "epoch": epoch,
+                    "epoch_complete": False,
+                    "next_batch": 0,
+                    "loss_sum": 0.0,
+                    "loss_count": 0,
+                    "elapsed_seconds": 0.0,
+                    "train_loader_generator_state": train_loader.generator.get_state().clone(),
+                }
+
+            def save_last(progress):
+                _save_checkpoint(
+                    args.output_dir / "last.pt",
+                    model,
+                    optimizer,
+                    scheduler,
+                    epoch,
+                    best_metric,
+                    config,
+                    progress,
+                )
+
+            train_loss = _run_train_epoch(
+                model,
+                train_loader,
+                optimizer,
+                criterion,
+                device,
+                args.max_train_batches,
+                epoch=epoch,
+                total_epochs=args.epochs,
+                progress_state=current_progress,
+                log_every_steps=args.log_every_steps,
+                checkpoint_every_steps=args.checkpoint_every_steps,
+                log_path=log_path,
+                checkpoint_callback=save_last,
+                stop_requested=lambda: stop_state["requested"],
             )
-        _save_checkpoint(
-            args.output_dir / "last.pt", model, optimizer, scheduler, epoch, best_metric, config
-        )
-        result = {
-            "epoch": epoch,
-            "train_loss": train_loss,
-            "valid_loss": valid_loss,
-            "validation_metrics": metrics,
-            "seconds": time.perf_counter() - started,
-            "learning_rate": optimizer.param_groups[0]["lr"],
-            "device": str(device),
-        }
-        with log_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(result, allow_nan=False) + "\n")
-        print(
-            f"epoch {epoch}/{args.epochs}: train_loss={train_loss:.5f} "
-            f"valid_loss={valid_loss:.5f} macro_AP={val_ap} device={device}"
-        )
+            valid_loss, targets, probabilities = _run_validation(
+                model,
+                valid_loader,
+                criterion,
+                device,
+                args.max_valid_batches,
+                stop_requested=lambda: stop_state["requested"],
+            )
+            metrics = compute_multilabel_metrics(targets, probabilities)
+            val_ap = metrics["macro_average_precision"]
+            score = float(val_ap) if val_ap is not None else -valid_loss
+            is_best = score > best_metric
+            if is_best:
+                best_metric = score
+
+            # Mark completion before the scheduler step so a stop during final
+            # checkpoint I/O resumes at the next epoch instead of stepping twice.
+            current_progress.update(
+                {
+                    "epoch_complete": True,
+                    "next_batch": 0,
+                    "train_loader_generator_state": train_loader.generator.get_state().clone(),
+                    "pending_best": is_best,
+                }
+            )
+            scheduler.step()
+            if is_best:
+                _save_checkpoint(
+                    args.output_dir / "best.pt",
+                    model,
+                    optimizer,
+                    scheduler,
+                    epoch,
+                    best_metric,
+                    config,
+                    current_progress,
+                )
+                current_progress["pending_best"] = False
+            save_last(current_progress)
+
+            result = {
+                "event": "epoch",
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "valid_loss": valid_loss,
+                "validation_metrics": metrics,
+                "seconds": time.perf_counter() - started,
+                "learning_rate": optimizer.param_groups[0]["lr"],
+                "device": str(device),
+            }
+            _append_jsonl(log_path, result)
+            print(
+                f"epoch {epoch}/{args.epochs}: train_loss={train_loss:.5f} "
+                f"valid_loss={valid_loss:.5f} macro_AP={val_ap} "
+                f"macro_AUC={metrics['macro_roc_auc']} "
+                f"macro_F1={metrics['macro_f1']} device={device}",
+                flush=True,
+            )
+            if stop_state["requested"]:
+                raise TrainingInterrupted("Stop requested after completing the epoch")
+    except (TrainingInterrupted, KeyboardInterrupt):
+        if current_progress is not None:
+            if current_progress.get("pending_best"):
+                _save_checkpoint(
+                    args.output_dir / "best.pt",
+                    model,
+                    optimizer,
+                    scheduler,
+                    int(current_progress["epoch"]),
+                    best_metric,
+                    config,
+                    current_progress,
+                )
+                current_progress["pending_best"] = False
+            _save_checkpoint(
+                args.output_dir / "last.pt",
+                model,
+                optimizer,
+                scheduler,
+                int(current_progress["epoch"]),
+                best_metric,
+                config,
+                current_progress,
+            )
+            print(
+                f"Training interrupted; saved {args.output_dir / 'last.pt'} "
+                f"(epoch {current_progress['epoch']}, "
+                f"next batch {current_progress.get('next_batch', 0)}). Resume with --checkpoint.",
+                flush=True,
+            )
+        else:
+            print("Training interrupted before a checkpointable state was ready.", flush=True)
+        return 130
+    finally:
+        signal.signal(signal.SIGINT, previous_sigint_handler)
     return 0
 
 
