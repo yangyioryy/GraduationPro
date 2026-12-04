@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,21 @@ from models import MSS_net
 from options import build_parser
 from train_interface import resolve_device
 from utils.metrics import compute_multilabel_metrics
+
+
+def build_inference_parser():
+    parser = build_parser("Run MSS-Net inference on the official PTB-XL test fold")
+    parser.set_defaults(batch_size=1)
+    parser.add_argument(
+        "--output-prefix", type=Path, default=Path("runs/mssnet/test_predictions")
+    )
+    parser.add_argument(
+        "--progress-every-batches",
+        type=int,
+        default=10,
+        help="Print inference progress every N batches",
+    )
+    return parser
 
 
 def write_prediction_outputs(
@@ -53,16 +69,18 @@ def write_prediction_outputs(
 
 @torch.no_grad()
 def main(argv=None) -> int:
-    parser = build_parser("Run MSS-Net inference on the official PTB-XL test fold")
-    parser.add_argument(
-        "--output-prefix", type=Path, default=Path("runs/mssnet/test_predictions")
-    )
+    parser = build_inference_parser()
     args = parser.parse_args(argv)
     if args.checkpoint is None:
         parser.error("--checkpoint is required")
     if args.max_test_batches is not None and args.max_test_batches <= 0:
         parser.error("--max-test-batches must be positive")
+    if args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
+    if args.progress_every_batches <= 0:
+        parser.error("--progress-every-batches must be positive")
     device = resolve_device(args.device)
+    print(f"Preparing fold-10 inference on {device}...", flush=True)
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
     if checkpoint.get("labels") != list(DEFAULT_LABELS):
         raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
@@ -82,13 +100,39 @@ def main(argv=None) -> int:
     model.eval()
 
     ids, targets_all, probabilities_all = [], [], []
+    total_batches = len(test_loader)
+    if args.max_test_batches is not None:
+        total_batches = min(total_batches, args.max_test_batches)
+    total_records = min(len(test_loader.dataset), total_batches * args.batch_size)
+    started = time.perf_counter()
+    print(
+        f"Starting fold-10 inference: {total_records} records, {total_batches} batches, "
+        f"batch_size={args.batch_size}, progress_every={args.progress_every_batches} batches",
+        flush=True,
+    )
     for batch_index, (inputs, targets, record_ids) in enumerate(test_loader):
-        if args.max_test_batches is not None and batch_index >= args.max_test_batches:
+        if batch_index >= total_batches:
             break
         logits = model(inputs.to(device))
         ids.extend(int(value) for value in record_ids)
         targets_all.append(targets.numpy())
         probabilities_all.append(torch.sigmoid(logits).cpu().numpy())
+        completed_batches = batch_index + 1
+        if (
+            completed_batches % args.progress_every_batches == 0
+            or completed_batches == total_batches
+        ):
+            elapsed = time.perf_counter() - started
+            processed_records = len(ids)
+            records_per_second = processed_records / max(elapsed, 1e-9)
+            remaining_records = max(total_records - processed_records, 0)
+            eta_seconds = remaining_records / max(records_per_second, 1e-9)
+            print(
+                f"Inference progress: batch {completed_batches}/{total_batches}, "
+                f"records {processed_records}/{total_records}, elapsed={elapsed:.1f}s, "
+                f"speed={records_per_second:.2f} records/s, ETA={eta_seconds:.1f}s",
+                flush=True,
+            )
     if not ids:
         raise RuntimeError("No test records were evaluated; check fold 10 and smoke limits")
 

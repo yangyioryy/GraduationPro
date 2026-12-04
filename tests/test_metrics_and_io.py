@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from dataloader import DEFAULT_LABELS
-from inference import write_prediction_outputs
+from inference import build_inference_parser, write_prediction_outputs
 from utils.metrics import compute_multilabel_metrics
 
 
@@ -30,3 +30,16 @@ def test_prediction_writer_outputs_ids_targets_probabilities_and_metrics(tmp_pat
     assert "STTC_prediction" in table
     assert summary["fold"] == 10
     assert summary["record_count"] == 2
+
+
+def test_inference_defaults_to_small_batches_and_configurable_progress():
+    parser = build_inference_parser()
+    defaults = parser.parse_args([])
+    assert defaults.batch_size == 1
+    assert defaults.progress_every_batches == 10
+
+    configured = parser.parse_args(
+        ["--batch-size", "2", "--progress-every-batches", "5"]
+    )
+    assert configured.batch_size == 2
+    assert configured.progress_every_batches == 5
