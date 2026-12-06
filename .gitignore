@@ -5,3 +5,4 @@
 docs/*
 !docs/progress/
 !docs/progress/**
+!docs/项目模型结构与训练评估配置.md

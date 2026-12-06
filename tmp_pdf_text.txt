@@ -1,0 +1,465 @@
+PDF docs\2026陈钰岭MICCAI.pdf
+PAGES 11
+
+===== PAGE 1 =====
+MSS-Net: Learning Hierarchical
+Multi-scale and Multimodal
+Representations for Complex Cardiac
+Disease Classification
+Yuling Chen1, Jiahao Xia2, Xingwang Yao1, Zhuangye Luo1, Tianli Zhao3,
+B
+and Feng Zeng1( )
+1 School of Computer Science and Engineering, Central South University,
+Changsha, China
+fengzeng@csu.edu.cn
+2 School ofComputer Science andEngineering, SoutheastUniversity, Nanjing,China
+3 The Second Xiangya Hospital of Central South University, Changsha, China
+Abstract. Recent breakthroughs in deep learning have catalyzed the
+evolution of multi-label Electrocardiogram (ECG) classification for car-
+diovascular diseases. However, prevailing paradigms often suffer from
+feature fragmentation, which limits their efficacy in identifying com-
+plex comorbidities. Specifically, it manifests as a discontinuity in rep-
+resentation,drivenbythescalediscrepancybetweenlocalmorphological
+detailsandglobalheartbeatrhythms.Addressingthedifficultyofaggre-
+gating these fragmented representations for diagnosing complex comor-
+bidities, we propose the Multi-scale Spectral-Semantic Network (MSS-
+Net), a framework comprising three key components: Adaptive Gated
+Spectral Injection (AGSI) module, Dual Cross-scale Interaction (DCI)
+module,andPrior-GuidedFeatureAggregation(PGFA)module.Specif-
+ically,theAGSImodulemodulatesrebalancedglobalfeaturesinthefre-
+quencydomaintocapturelong-rangerhythmicdependencies,whileDCI
+module establishes dual interaction channels to synergize local morpho-
+logical details with global rhythmic contexts, effectively mitigating fea-
+ture fragmentation to capture features across scales. Subsequently, the
+PGFAmoduleincorporatesaco-learningmechanismthatusesindividu-
+alizedclinicalcontextsasauxiliarysupervisionsignalsduringtrainingto
+calibrate complex pathological features.Extensive experiments onthree
+datasets show the effectiveness of our method. MSS-Net outperforms
+thestate-of-the-artby+2.03%inAUC,indicatingrobustdiscriminative
+capability in complex clinical scenarios.
+· ·
+Keywords: ECG Data Complex Cardiac Disease Classification
+· ·
+Multi-scale Fusion Feature Fragmentation Multimodal Learning
+1 Introduction
+Cardiovascular diseases remain a leading cause of global mortality, necessitat-
+ing precise diagnostic systems for timely intervention [15,24]. To alleviate the
+c TheAuthor(s),underexclusivelicensetoSpringerNatureSwitzerlandAG2027
+G.Yangetal.(Eds.):MICCAI2026,LNCS16885,pp.467–477,2027.
+https://doi.org/10.1007/978-3-032-38091-3_45
+
+===== PAGE 2 =====
+468 Y. Chen et al.
+unsustainable burden of manual interpretation, deep learning models like Con-
+volutional Neural Networks (CNNs) have been widely adopted for clinical deci-
+sionsupport[2,4].However,clinicalECGdiagnosisinherentlyrequiresobserving
+bothlocalmorphologicaldetailsandglobalrhythmstoidentifycomplexpatholo-
+gies. Constrained by their localized receptive fields, standard CNNs struggle to
+capturelong-termrhythmictrends.Toovercomethislimitation,hybridarchitec-
+turescombiningCNNswithothernoveldesignshaveemergedtosimultaneously
+capture these dual-domain dependencies [8].
+Fig.1. Motivation and Challenges in Complex Cardiac Disease Classifica-
+tion. (a) Single-scale features often bias the model towards common diseases (e.g.,
+AFIB and PAC), while neglecting the complex pathologies (e.g., MI). (b) The pro-
+posed MSS-Net enables precise recognition of complex diseases by synergizing multi-
+scaleglobal-localfeaturesandcalibratingrepresentationswithmultimodalclinicaltext
+guidance.
+Despite the progress achieved by hybrid modeling, mainstream parallel
+extraction paradigms suffer from feature fragmentation, which refers to the
+semantic inconsistency and insufficient interaction between local morphologi-
+cal features and global rhythmic features and fails to dynamically align them
+[3,14,28]. This lack of complementary calibration disperses unified pathological
+patterns into independent, uncoordinated segments. Consequently, while par-
+allel architectures may identify isolated conditions, they inherently struggle to
+capture the intricate dependencies required for classifying complex comorbidi-
+ties.AsillustratedinFig.1,omittinglocaldetailscausesconventionalmodelsto
+miss subtle pathologies. While global features correctly identify rhythm disor-
+ders, they fail to detect complex pathologies like MI. Conversely, incorporating
+multi-scaleECGfeaturesandmulti-modaltextfeaturefusionexplicitlycaptures
+thesemorphologicalvariations,successfullyrecoveringthemissedcomorbidities.
+Tosummarize,currentcomplexcardiacdiseaseclassficationfacesthefollow-
+ing challenges: (1) ECG signals are lengthy and contain intricate information,
+whereglobalfeaturesoftenovershadowsubtleyetcruciallocalfluctuations,mak-
+ing complex pathologies difficult to capture; (2) the representation capability of
+relying solely on ECG signals is limited, while clinical text descriptions lack
+precise localization. To address these challenges, we propose a novel Multi-scale
+
+===== PAGE 3 =====
+Multi-scale Multimodal Learning for Complex 469
+Spectral-SemanticNetwork(MSS-Net)forprecisecomplexcardiacdiseaseclassi-
+fication.Specifically,fortheinputECGsignals,amorphologicalfeatureencoder
+is first employed to map them into semantic space, forming initial global fea-
+tures. After rebalancing to address the class imbalance in global features, the
+Adaptive Gated Spectral Injection (AGSI) module is utilized to modulate and
+analyze features in frequency domain. Subsequently, the Dual Cross-scale Inter-
+action (DCI) module leverages parallel branches to bridge and fuse the rebal-
+anced global features with the modulated local features, enabling the selective
+aggregation of shallow morphological details. Finally, the Prior-Guided Feature
+Aggregation(PGFA)moduleextractsadditionalpriorinformationfrommedical
+priors. Through alignment within the latent space, the module achieves multi-
+modal supervision and fusion, ensuring robust prediction of complex diseases.
+Our main contributions are summarized as follows:
+– We propose MSS-Net, the first to combine cross-modal semantic alignment
+with spectral-temporal synergistic learning for complex cardiac disease clas-
+sification, indicating promising potential for clinical diagnostic support.
+– We design three novel modules: AGSI, DCI, and PGFA. These modules
+improve conventional ECG analysis through frequency-domain modulation,
+multi-scale feature fusion, and multi-modal information calibration, respec-
+tively. This integrated approach reduces bias in global signal representation,
+enhances the discriminative power of subtle local features, and incorporates
+medical priors to ensure the robustness of predictions.
+– Extensivecomparativeexperimentsandablationstudiesareconductedtoval-
+idateourframework.MSS-Netachievessignificantperformancegains,includ-
+ing a 2.03% of AUC improvement on the PTB-XL [21] and 1.17% of AUC
+improvement on the CPSC2018 [11], showing the superior performance of
+MSS-Net and the individual effectiveness of its architectural components.
+2 Related Work
+2.1 Current Paradigms in ECG Classification
+EarlyECGclassificationprimarilyutilizedCNNsforlocalizedfeatureextraction
+[7,13]. To overcome the receptive field limitations of CNNs in capturing global
+rhythms, hybrid architectures integrating Transformers have emerged [1,27].
+For instance, ProtoECGNet [20] decouples global rhythms and local waveforms
+throughparallelbranches.ECG-Mamba[18]leveragesselectivescanmechanisms
+tomodelextensivetemporaldependencieswithlinearcomplexity.However,most
+prevailingparadigmsadheretoaparalleldesign,relyingonstraightforwardcon-
+catenation. Such a decoupled structure often leads to feature fragmentation,
+wheremorphologicalandrhythmicfeaturesremainsemanticallyisolated,failing
+to capture the deep synergies essential for diagnosing complex comorbidities.
+
+===== PAGE 4 =====
+470 Y. Chen et al.
+2.2 Hybrid Architectures with Multi-Scale Modeling
+To capture both subtle details and global trends, researchers have explored
+diverse multi-scale architectural designs, including multi-branch convolutions
+with varying kernel sizes [5,25], dual-resolution attention networks [9], and
+hierarchical feature extraction frameworks [6,12,17,19,23]. However, these
+paradigmsusingsimplisticaggregationmayexacerbatefeaturefragmentationin
+complex comorbidities, scattered feature fragments are difficult to reconstruct
+into a comprehensive pathological representation.
+In summary, although existing hybrid architectures have improved the rich-
+ness of features, they have not addressed the underlying issue of feature frag-
+mentation. There is a need for a unified architecture capable of facilitating the
+interaction between morphology and rhythm alongside cross-modal semantic
+guidance. To this end, we propose MSS-Net, a method using multi-scale and
+multi-modal features for precise classification of complex cardiac diseases.
+3 Method
+3.1 Overview
+We formulate complex cardiac disease classification as a mapping problem from
+the signal space X to the pathological label space Y. Given an input signal
+X ∈ R12×L, our goal is to learn a parameterized function Fθ : X → Yto out-
+put a predicted probability vector that approximates the ground truth labels
+Y ∈{0,1}K, where L denotes length of single signal and K indicates the num-
+ber of classifications. As illustrated in Fig.2, MSS-Net adopts a hierarchical
+collaborative architecture comprising three core components: AGSI, DCI and
+PGFA.FortheinputECGsignalX,amorphologicalfeatureencoderEm isfirst
+employed to obtain initial global feature F , which captures the macroscopic
+1
+spatial-temporal characteristics of the signal. To extract subtle local fluctua-
+tions that are easily overlooked in global representations and to compensate for
+the limited representation capability of unimodal ECG signals, three core com-
+ponents are designed to refine traditional ECG feature extraction from three
+perspectives: frequency-domain signal modulation, multi-scale feature fusion
+and multi-modal information calibration. This integrated approach collectively
+enhances the model’s analytical and classification performance for complex dis-
+eases.
+3.2 Adaptive Gated Spectral Injection
+To overcome the limited receptive fields inherent in CNNs, we leverage large-
+kernel grouped convolutions and channel competition mechanisms to extract
+high-fidelity morphological features. Given the spatial independence of ECGs,
+we employ grouped convolutions to model each lead separately. The encoder
+comprises three layers utilizing large 31×1 kernels. Since ECG features exhibit
+
+===== PAGE 5 =====
+Multi-scale Multimodal Learning for Complex 471
+Fig.2. Overview of MSS-Net. ECG signals are processed by the Morphological
+EncoderE mtoextracthierarchicalfeatures(F 1 ,F 2).F 2ismodulatedbyAGSImodule
+to capture rhythmic context F rhy, which is subsequently synergized with F 2 via the
+DCI module to yield F 3 to align local morphology with global rhythms. Finally, the
+gatedfusionof{F 1 ,F 2 ,F 3 }yieldspanoramicfeaturesV out,whicharecalibratedbythe
+PGFA module using frozen medical model priors for prediction.
+inherent class imbalance, models often overfocus on common pathological pat-
+ternsduringfeatureextraction,therebyneglectingthedistributionfittingofrare
+diseases. To mitigate this, we incorporate the Global Response Normalization
+(GRN)[22]unittorebalanceweightsacrossthefeaturechanneldimension.This
+mechanismeffectivelyhighlightsrarediseasefeaturesandenhancestheattention
+of subsequent modules toward these subtle pathological signatures. Formally,
+given the input X ∈R12×L, the rebalanced global feature F is expressed as:
+2
+F 2 =W 2 ·GRN(GELU(W 1 ·LN(DConv 31×1 (X)))), (1)
+whereW ,W arepoint-wiseconvolutionsforchannelexpansionandprojection.
+1 2
+Despite CNNs’ proficiency in morphological recognition, they often over-
+look the rhythmic consistency inherent in periodic ECG signals. To address
+this, we first map the feature into the frequency domain via Fourier Transform:
+f =F(F ). To facilitate frequency feature extraction, we construct the spectral
+2
+frequency statistics s = P(f), where P denotes a frequency statistical operator
+that performs average pooling and normalization on the spectrum f.
+Forthestatisticalinformations,wedefinealearnablespectralresponsefunc-
+tionγ =g(s)=W σ(W s),whichservesasamodulationweightforeachchan-
+3 4
+nel. This enables frequency-domain information to be fused with the original
+ECG features through an inverse transform and a residual connection, yielding
+the rhythmic context Frhy =F−1(γ·f )+F
+2
+.
+3.3 Dual Cross-scale Interaction
+To bridge the semantic gap between Frhy and F
+2
+, the DCI module utilizes
+deepfeaturesascontextualguidancetoaggregaterelevantmorphologicaldetails
+HDCI. By aggregating channel-wise statistics, we generate a spatial mask to
+
+===== PAGE 6 =====
+472 Y. Chen et al.
+produce the denoised representation F˜ . We then employ cross-scale attention:
+2
+HDCI =Softmax
+(FrhyWQ√ )(F˜
+2
+WK)T
+(F˜
+2
+WV). (2)
+dk
+To resolve semantic misalignment, we introduce an adaptive residual injection
+mechanism with a learnable scale α:
+α=σ(MLP(Concat(Frhy,HDCI)))
+. (3)
+F
+3
+=Frhy+α·HDCI
+Toaggregatethemulti-scalefeatureset{F ,F ,F }generatedinthepreced-
+1 2 3
+ingstages,weintroduceaGatingFusionmechanism,whichadaptivelycalibrates
+thecontributionofeachscalebycalculatingdynamicgatingweights.Specifically,
+the gating weights g =g[ ,g ,g ] are captured via a compact bottleneck struc-
+1 2 3
+ture conditioned on the global average pooling of concatenated features:
+g=Softmax(Wuσ(Wd ·AvgPool([F
+1
+,F
+2
+,F
+3
+]))), (4)
+where Wd and Wu denote the down-projection and up-projection weights.
+Finally,theinputECGsignalX istransformedintothelatentrepresentation
+Vout = 3
+i=1
+gi ·Fiinthefeaturespace,servingasthepanoramicrepresentation.
+3.4 Prior-Guided Feature Aggregation
+To address feature fragmentation, PGFA employs a frozen ClinicalBERT to
+encodeclass-leveldiagnosticdescriptionsintomedicalprioranchorsQ.Notably,
+these descriptions only provide disease-related physiological and diagnostic fea-
+ture rather than sample-level information. Using Q as the query and the
+panoramicfeatureVout asthekey/value,weperformmulti-headcross-attention
+(as in Eq.2) to aggregate prior-guided pathological features HPGFA. The final
+prediction is generated via yˆ = σ(LN(HPGFA +Q)Wcls +bcls), where Wcls
+and bcls are the weights and bias of the linear classifier.
+We calibrate the decision boundary by injecting class priors into raw logits:
+x
+k
+= xk − τ · log(πk), where πk denotes the empirical frequency of class k
+calculated from the training set, and τ is a scaling hyperparameter. Let pk =
+σ(x )denotethecalibratedpredictedprobability.Lossfunction,integratedwith
+k
+label smoothing ys (k m ), is formulated as:
+L total =− y s (k m )(1−pk) γ+log(pk)+(1−y s (k m ))p γ k −log(1−pk) . (5)
+k
+
+===== PAGE 7 =====
+Multi-scale Multimodal Learning for Complex 473
+4 Experiments and Results
+4.1 Experimental Settings
+Datasets. We evaluated our method on three public datasets. PTB-XL [21]
+contains21837recordsfrom18885patients,spanning5diagnosticsuper-classes,
+23sub-classesand44diag-classes.CPSC2018[11]consistsof6877records,anno-
+tatedwith9categoriesofcardiacabnormalities.Shaoxing[29]datasetcomprises
+10646recordings,providingadiversesetofrhythmandmorphologicallabelsfor
+robust validation. All datasets are partitioned by patient ID into training, vali-
+dation,andtestingsetsinan8:1:1ratiotopreventdataleakage.AllECGsignals
+are resampled to 500Hz and standardized to a fixed duration of 10s.
+Implementation Details. All experiments were performed on an NVIDIA
+RTX 4090 GPU using PyTorch 2.1. For network optimization, we employed the
+Adam optimizer with an initial learning rate of 0.001 and a weight decay of 0.1.
+Thebatchsizewassetto64,andthetrainingprocessspanned100epochs.Model
+performance is evaluated using macro-averaged AUC and F1-score to assess the
+performance across the comprehensive spectrum of cardiac abnormalities. The
+source code is available at https://github.com/origami-one/MSS-Net.
+Table 1. Main results across three datasets. We report AUC and F1 (%).Sub. , and
+Sup. denote the two hierarchical sub-categories of PTB-XL which are Sub-diag and
+Sup-diag. The best results are in bold, the second results are in underlined.
+Method PTB-XL(All) Diag Sub. Sup. CPSC2018 Shaoxing
+AUC F1 AUC F1 AUC F1 AUC F1 AUC F1 AUC F1
+InceptionTime[10]91.07 71.69 92.81 65.09 92.32 67.29 92.52 76.37 94.14 73.93 81.53 62.36
+MVMSNet[25] 92.46 72.43 92.92 66.09 92.77 69.42 92.96 77.35 94.34 75.19 82.14 63.50
+ECG-Mamba[18] 91.93 73.14 93.21 68.32 92.89 69.96 92.10 75.89 96.31 79.54 84.39 65.83
+SelfONN[19] 92.84 73.24 92.30 67.33 92.41 68.14 92.66 75.21 95.60 80.20 83.97 65.23
+ProtoECGNet[20] 91.32 72.15 92.85 66.50 92.55 68.20 93.10 76.80 96.55 79.85 84.86 66.27
+L5G-Net[26] 93.4173.50 93.95 67.80 93.80 71.20 93.57 77.06 96.82 80.8585.44 66.86
+MTA-Net[16] 93.31 72.63 94.62 68.12 93.70 72.1395.10 78.50 96.95 80.05 85.64 67.16
+MSS-Net (Ours)93.36 74.65 96.6570.4594.8571.85 96.8879.5598.1280.55 87.6569.25
+4.2 Results and Comparison with State-of-the-Art
+Tables1 summarizes the classification performance of MSS-Net on three pub-
+lic datasets. Overall, MSS-Net surpasses current SOTA in AUC and F1. The
+proposed multi-scale fusion architecture facilitates robust feature extraction by
+mitigating feature fragmentation. Especially in the diag-classes of PTB-XL, it
+indicates substantial performance improvements. For instance, MSS-Net signifi-
+cantlyoutperformstheclassicalInceptionTimebyalargemarginwhilesurpass-
+ing the MTA-Net by +2.03% and +2.33% in AUC and F1, respectively.
+
+===== PAGE 8 =====
+474 Y. Chen et al.
+Table 2. AblationstudyonPTB-XL(Diag).Val-
+ues (↑) represent the performance gain compared
+to the baseline.
+AGSI DCI PGFA AUC F1
+× × × 93.03 63.52
+× × 93.88↑0.85 64.91↑1.39
+× 95.50↑2.47 68.33↑4.81
+× 95.03↑2.00 67.46↑3.94
+Fig.3. Impact of PGFA. × 95.80↑2.77 68.72↑5.20
+96.65↑3.62 70.45↑6.93
+For the CPSC2018 dataset, it establishes a new SOTA in AUC (98.12%),
+showinga+1.17%gainoverMTA-Net,whichindicatesthatourarchitecturecan
+effectively suppress false positives while maintaining high sensitivity in multi-
+label arrhythmia classification. For the Shaoxing dataset, MSS-Net achieves a
+comprehensive breakthrough by yielding both the highest AUC (87.65%) and
+F1(69.25%), maintaining superior robustness even when faced with the high
+rhythm diversity and morphological complexity of clinical ECGs.
+Fig.4. Feature Heatmap Visualization with MSS-Net.
+4.3 Ablation Study
+Table2 evaluates the contribution of each proposed component. Incorporating
+AGSIleadstoaninitialimprovementof1.39%inF1,indicatingthatAGSIeffec-
+tivelycaptureslong-rangedependenciesinthefrequencydomain,alleviatingthe
+receptive field limitations in time-domain convolutions. DCI triggers the most
+substantial performance leap, boosting the F1 by 4.81% relative to the baseline.
+Ithighlights DCIisthemostcriticaltoolforbridgingthesemanticgapbetween
+local morphological waves and global rhythms, which is frequently overlooked
+
+===== PAGE 9 =====
+Multi-scale Multimodal Learning for Complex 475
+by common approaches. PGFA completes the MSS-Net architecture, yielding
+a cumulative gain of 3.62% in AUC over baseline. The enhancement directly
+contributed by PGFA is particularly pronounced in categories associated with
+complex pathologies, such as MI, as visualized in Fig.3, indicating PGFA lever-
+ages medical priors to reconstruct fragmented features for diagnosing complex
+comorbidities. Therefore, the results confirm that removing any stage disrupts
+the progressive chain, which proves MSS-Net is not an arbitrary module stack,
+but a synergistic design targeted at resolving feature fragmentation.
+4.4 Feature Heatmap Visualization
+As shown in Fig.4, we evaluate the interpretability of MSS-Net using a myocar-
+dial infarction sample with explicitly highlighted abnormal ST-T intervals. (a)
+is clinical diagnosis of MI. In the magnified dashed boxes of (b), baseline is dis-
+tracted by irrelevant waveforms, assigning low attention weights (cool colors)
+to these critical features, potentially leading to a missed diagnosis. In contrast,
+MSS-Netpreciselyaggregateshighattentionweights(warmcolors)ontotheclin-
+ical regions. This indicates our strategy effectively mitigates feature fragmenta-
+tionbypreciselycapturingsubtlepathologicalfeaturesincomplexcomorbidities.
+5 Conclusion
+We propose MSS-Net, a novel framework for complex cardiac disease classifi-
+cation that mitigates feature fragmentation by synergizing local morphological
+details with global rhythms. By integrating multi-scale features and leveraging
+medical priors, MSS-Net accurately captures complex pathological representa-
+tions. Extensive experiments on large clinical datasets indicate its superior dis-
+criminative capability. Although MSS-Net effectively improves diagnostic accu-
+racy,itcannotbedeniedthatitscomplexstructurereducesefficiency.Therefore,
+future work will explore lightweight adaptations to reduce computational over-
+head, enabling deployment on real-time wearable devices.
+Acknowledgment.. ThisworkissupportedinpartbytheNationalScienceFounda-
+tion of China (Grant No. 62172450).
+Disclosure of Interests.. The authors have no competing interests to declare that
+are relevant to the content of this article.
+References
+1. Ashhad,M.,Rahmani,S.,Fayiz,M.,Etemad,A.,Hashemi,J.:Uncertainty-aware
+multi-viewarrhythmiaclassificationfromecg.In:2024InternationalJointConfer-
+ence on Neural Networks (IJCNN), pp. 1–6. IEEE (2024)
+2. Bai, S.: An empirical evaluation of generic convolutional and recurrent networks
+for sequence modeling (2018). arXiv preprintarXiv:1803.01271
+
+===== PAGE 10 =====
+476 Y. Chen et al.
+3. Chen,J.,Dong,X.,Wang,W.,Zhou,S.,Yu,L.,Hu,X.:Deri:cross-modalecgrep-
+resentation learning with deep ecg-report interaction. In: 34th Internationa Joint
+Conference on Artificial Intelligence, IJCAI 2025, pp. 4824–4832. International
+Joint Conferences on Artificial Intelligence (2025)
+4. Chmelevsky, M., Budanova, M., Khamzin, S.: Development of a novel machine
+learning-based methodology for the differential diagnosis of wide qrs complex
+arrhythmias using automated analysis of 12-lead ecg. Computing in Cardiology
+(CinC) 50, 1–4. IEEE (2023)
+5. Fan, X., Yao, Q., Cai, Y., Miao, F., Sun, F., Li, Y.: Multiscaled fusion of deep
+convolutionalneuralnetworksforscreeningatrialfibrillationfromsingleleadshort
+ecg recordings. IEEE J. Biomed. Health Inform. 22(6), 1744–1753 (2018)
+6. Guo,L.,Zhan,Q.,Ma,N.,An,Y.:Damal:dataaugmentationaidedmulti-channel
+attentionfusionnetworkformulti-labelmyocardialinfarctionlocalization.In:2024
+IEEE International Conference on Bioinformatics and Biomedicine (BIBM), pp.
+1988–1995. IEEE (2024)
+7. Hannun,A.Y.:Cardiologist-levelarrhythmiadetectionandclassificationinambu-
+latory electrocardiograms using a deep neural network. Nat. Med. 25(1), 65–69
+(2019)
+8. Hu,R.,Chen,J.,Zhou,L.:Atransformer-baseddeepneuralnetworkforarrhyth-
+miadetectionusingcontinuousecgsignals.Comput.Biol.Med.144,105325(2022)
+9. Huang,W.,Wang,N.,Feng,P.,Wang,H.,Wang,Z.,Zhou,B.:Amulti-resolution
+mutual learning network for multi-label ecg classification. In: 2024 IEEE Inter-
+national Conference on Bioinformatics and Biomedicine (BIBM), pp. 3303–3306.
+IEEE (2024)
+10. IsmailFawaz,H.:Inceptiontime:findingalexnetfortimeseriesclassification.Data
+Min. Knowl. Disc. 34(6), 1936–1962 (2020)
+11. Liu,F.:Anopenaccessdatabaseforevaluatingthealgorithmsofelectrocardiogram
+rhythmandmorphologyabnormalitydetection.J.Med.ImagingHealthInf.8(7),
+1368–1373 (2018)
+12. Liu,S.,etal.:Pyraformer:low-complexitypyramidalattentionforlong-rangetime
+series modeling and forecasting. In: International Conference on Learning Repre-
+sentations (2021)
+13. Liu,X.,Wang,H.,Li,Z.,Qin,L.:Deeplearninginecgdiagnosis:areview.Knowl.-
+Based Syst. 227, 107187 (2021)
+14. Liu, Y., et al.: itransformer: Inverted transformers are effective for time series
+forecasting (2023). arXiv preprintarXiv:2310.06625
+15. Oh,J.,Chung,H.,Kwon,J.M.,Hong,D.G.,Choi,E.:Lead-agnosticself-supervised
+learning for local and global representations of electrocardiogram. In: Conference
+on Health, Inference, and Learning, pp. 338–353. PMLR (2022)
+16. Pang, S., Kan, Z., Zhao, Z., Wu, W., Ding, H., Qiao, S.: Mta-net: a multi-
+scale temporal-attentive network with semantic-structural fusion for multi-label
+ecg classification. In: 2025 IEEE International Conference on Bioinformatics and
+Biomedicine (BIBM), pp. 1–6. IEEE (2025)
+17. Prabhakararao,E.,Dandapat,S.:Multi-scaleconvolutionalneuralnetworkensem-
+bleformulti-classarrhythmiaclassification.IEEEJ.Biomed.HealthInform.26(8),
+3802–3812 (2021)
+18. Qiang,Y.,Dong,X.,Liu,X.,Yang,Y.,Hu,F.,Wang,R.:Ecgmamba:towardsecg
+classification with state space models. In: 2024 IEEE International Conference on
+Bioinformatics and Biomedicine (BIBM), pp. 6498–6505. IEEE (2024)
+
+===== PAGE 11 =====
+Multi-scale Multimodal Learning for Complex 477
+19. Qin,K.,Huang,W.,Zhang,T.,Zhang,H.,Cheng,X.:Alightweightselfonnmodel
+forgeneralecgclassificationwithpretraining.Biomed.SignalProcess.Control89,
+105780 (2024)
+20. Sethi, S., et al.: Protoecgnet: case-based interpretable deep learning for multi-
+label ecg classification with contrastive learning. Proceedings of machine learning
+research 298, https–proceedings (2025)
+21. Wagner,P.:Ptb-xl,alargepubliclyavailableelectrocardiographydataset.Sci.Data
+7(1), 1–15 (2020)
+22. Woo, S., et al.: Convnext v2: co-designing and scaling convnets with masked
+autoencoders. In: Proceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pp. 16133–16142 (2023)
+23. Wu, H., Hu, T., Liu, Y., Zhou, H., Wang, J., Long, M.: Timesnet: tempo-
+ral 2d-variation modeling for general time series analysis (2022). arXiv preprint
+arXiv:2210.02186
+24. Xia,J.,etal.:Aegis:usingconditionalmulti-viewdiffusionmodeltoachieveangio-
+graphicenhancementinnon-contrastct.IEEETrans.CircuitsSyst.VideoTechnol.
+(2025)
+25. Yang, S., Lian, C., Zeng, Z., Xu, B., Zang, J., Zhang, Z.: A multi-view multi-
+scaleneuralnetworkformulti-labelecgclassification.IEEETrans.EmergingTop.
+Comput. Intell. 7(3), 648–660 (2023)
+26. Yang, T., et al.: Lead analysis for the classification of multi-label cardiovascular
+diseases and neural network architecture design. Electronics 14(16), 3211 (2025)
+27. Yang,Z.,etal.:Acoordinatedadaptivemultiscaleenhancedspatio-temporalfusion
+network for multi-lead electrocardiogram arrhythmia detection. Sci. Rep. 14(1),
+20828 (2024)
+28. Zeng, A., Chen, M., Zhang, L., Xu, Q.: Are transformers effective for time series
+forecasting? In: Proceedings of the AAAI Conference on Artificial Intelligence,
+vol. 37, pp. 11121–11128 (2023)
+29. Zheng,J.,Zhang,J.,Danioko,S.,Yao,H.,Guo,H.,Rakovski,C.:A12-leadelectro-
+cardiogram database for arrhythmia research covering more than 10,000 patients.
+Sci. Data 7(1), 48 (2020)
