@@ -1,0 +1,16 @@
+{
+  "labels": ["NORM", "MI", "STTC", "CD", "HYP"],
+  "description_source": "Project-authored general descriptions based on PTB-XL diagnostic superclasses and SCP-ECG statements. These are engineering templates, not the paper authors' original descriptions, not patient reports, and not validated clinical advice. No patient samples, outcomes, or train/validation/test observations were used.",
+  "sources": [
+    "https://physionet.org/content/ptb-xl/1.0.3/",
+    "https://physionet.org/content/ptb-xl/1.0.3/scp_statements.csv",
+    "https://doi.org/10.1038/s41597-020-0495-6"
+  ],
+  "descriptions": {
+    "NORM": "Normal electrocardiogram. The PTB-XL normal ECG diagnostic superclass describes an ECG without the diagnostic abnormalities assigned to the other superclasses.",
+    "MI": "Myocardial infarction. The PTB-XL myocardial infarction diagnostic superclass groups infarction statements involving different myocardial regions, including anterior, inferior, and lateral locations. ECG findings may include pathological Q waves and altered R-wave progression.",
+    "STTC": "ST segment and T wave changes. The PTB-XL ST-T change diagnostic superclass includes repolarization abnormalities such as ST segment depression or elevation and T wave abnormalities, including statements of ischemic changes.",
+    "CD": "Conduction disturbance. The PTB-XL conduction disturbance diagnostic superclass includes atrioventricular conduction abnormalities, right or left bundle branch block, and fascicular block. ECG findings concern impulse conduction timing and QRS morphology.",
+    "HYP": "Hypertrophy. The PTB-XL hypertrophy diagnostic superclass includes ventricular hypertrophy and atrial enlargement or overload statements. ECG findings may involve altered QRS voltage and atrial wave morphology."
+  }
+}

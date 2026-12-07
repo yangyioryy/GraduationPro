@@ -1,0 +1,2 @@
+# Optional dependency for offline class-prior generation only.
+transformers>=4.40,<4.50
