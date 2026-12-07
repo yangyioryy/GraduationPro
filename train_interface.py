@@ -13,7 +13,10 @@ import torch
 from torch import nn
 
 from dataloader import DEFAULT_LABELS, create_dataloaders
-from models import MSS_net
+from models.factory import build_model, build_model_from_checkpoint, checkpoint_architecture
+from utils.clinical_prior import load_clinical_prior
+from utils.paper_loss import build_loss, prediction_logits
+from dataloader import load_ptbxl_metadata, TRAIN_FOLDS
 from options import build_parser
 from utils.metrics import compute_multilabel_metrics
 
@@ -215,7 +218,7 @@ def _run_validation(model, loader, criterion, device, max_batches=None, stop_req
         logits = model(inputs)
         losses.append(float(criterion(logits, targets).cpu()))
         targets_all.append(targets.cpu().numpy())
-        probs_all.append(torch.sigmoid(logits).cpu().numpy())
+        probs_all.append(torch.sigmoid(prediction_logits(logits, criterion)).cpu().numpy())
     if not losses:
         raise RuntimeError("Validation loader produced no batches; check fold and smoke limits")
     return (
@@ -241,10 +244,17 @@ def _save_checkpoint(
     }
     torch.save(
         {
-            "checkpoint_version": 2,
+            "checkpoint_version": 3,
+            "model_name": getattr(model, "model_name", config.get("model_name", "legacy")),
+            "model_config": getattr(model, "model_config", config.get("model_config", {})),
+            "prior_metadata": getattr(model, "prior_metadata", None),
+            "loss_config": config.get("loss_config", {"name": "bce"}),
+            "optimizer_config": config.get("optimizer_config"),
+            "scheduler_config": config.get("scheduler_config"),
+            "selection_metric": config.get("selection_metric", "macro_ap"),
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(),
+            "scheduler": scheduler.state_dict() if scheduler is not None else None,
             "epoch": int(progress.get("epoch", epoch)),
             "best_metric": best_metric,
             "labels": list(DEFAULT_LABELS),
@@ -260,6 +270,52 @@ def _save_checkpoint(
     temporary.replace(path)
 
 
+def architecture_config(args):
+    config = {"base_dim": args.base_dim}
+    if args.model == "paper":
+        config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
+                      kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0)
+    return config
+
+
+def training_class_frequencies(data_root):
+    """All supported records in folds 1-8; deliberately before smoke truncation."""
+    metadata = load_ptbxl_metadata(data_root)
+    train = metadata.loc[metadata["strat_fold"].isin(TRAIN_FOLDS)]
+    if train.empty:
+        raise ValueError("No eligible training records for class frequencies")
+    return np.stack(train["target"]).mean(axis=0).tolist()
+
+
+def restore_resume_options(args, checkpoint):
+    name, architecture = checkpoint_architecture(checkpoint)
+    if "preset" in args._explicit and args.preset != name:
+        raise ValueError("Explicit --preset contradicts checkpoint architecture")
+    saved = checkpoint.get("config", {})
+    values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"))
+    values.update({("attention_heads" if k == "num_heads" else k): v for k, v in architecture.items() if k != "dropout"})
+    for key in ("samples", "batch_size", "seed"):
+        if key in saved:
+            values[key] = saved[key]
+    loss = checkpoint.get("loss_config", {})
+    values.update({k: loss[k] for k in ("tau", "gamma_pos", "gamma_neg", "label_smoothing") if k in loss})
+    opt = checkpoint.get("optimizer_config") or saved.get("optimizer_config")
+    if opt:
+        values.update(optimizer=opt["name"], learning_rate=opt["lr"], weight_decay=opt["weight_decay"])
+    elif checkpoint.get("optimizer"):
+        group = checkpoint["optimizer"]["param_groups"][0]
+        values.update(optimizer="adamw", learning_rate=group["lr"], weight_decay=group["weight_decay"])
+    sched = checkpoint.get("scheduler_config") or saved.get("scheduler_config")
+    values["scheduler"] = sched["name"] if sched else ("step" if checkpoint.get("scheduler") is not None else "none")
+    values["selection_metric"] = checkpoint.get("selection_metric", "macro_ap")
+    for key, value in values.items():
+        if key in args._explicit and getattr(args, key) != value:
+            raise ValueError(f"Explicit --{key.replace('_', '-')} contradicts checkpoint ({value})")
+        setattr(args, key, value)
+    if "prior_path" in args._explicit:
+        raise ValueError("Resume uses its embedded prior; --prior-path is contradictory")
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.epochs <= 0 or args.batch_size <= 0:
@@ -273,37 +329,52 @@ def main(argv=None) -> int:
     if args.log_every_steps <= 0 or args.checkpoint_every_steps <= 0:
         raise SystemExit("--log-every-steps and --checkpoint-every-steps must be positive")
 
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False) if args.checkpoint else None
+    if checkpoint is not None:
+        restore_resume_options(args, checkpoint)
     seed_everything(args.seed)
     device = resolve_device(args.device)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     train_loader, valid_loader, _ = create_dataloaders(
-        args.data_root,
-        batch_size=args.batch_size,
-        samples=args.samples,
-        num_workers=args.num_workers,
-        seed=args.seed,
-        max_train_records=args.max_train_records,
-        max_valid_records=args.max_valid_records,
+        args.data_root, batch_size=args.batch_size, samples=args.samples,
+        num_workers=args.num_workers, seed=args.seed,
+        max_train_records=args.max_train_records, max_valid_records=args.max_valid_records,
         max_test_records=args.max_test_records,
     )
-    model = MSS_net(nOUT=len(DEFAULT_LABELS), base_dim=args.base_dim).to(device)
-    criterion = nn.BCEWithLogitsLoss()
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
-    )
-    scheduler = torch.optim.lr_scheduler.StepLR(
-        optimizer, step_size=max(args.epochs // 2, 1), gamma=0.1
-    )
+    model_config = architecture_config(args)
+    if checkpoint is not None:
+        model = build_model_from_checkpoint(checkpoint, labels=DEFAULT_LABELS).to(device)
+        loss_config = checkpoint.get("loss_config", {"name": "bce"})
+    else:
+        if args.model == "paper" and args.prior_path is None:
+            raise ValueError("New paper training requires --prior-path with a validated real clinical prior")
+        prior = load_clinical_prior(args.prior_path, DEFAULT_LABELS) if args.model == "paper" else None
+        model = build_model(args.model, labels=DEFAULT_LABELS, model_config=model_config, prior_payload=prior).to(device)
+        loss_config = {"name": args.loss}
+        if args.loss == "paper":
+            loss_config.update(class_frequencies=training_class_frequencies(args.data_root),
+                tau=args.tau, gamma_pos=args.gamma_pos, gamma_neg=args.gamma_neg,
+                label_smoothing=args.label_smoothing)
+    criterion = build_loss(loss_config).to(device)
+    optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay)
+    optimizer_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[args.optimizer]
+    optimizer = optimizer_cls(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
+    scheduler_config = checkpoint.get("scheduler_config") if checkpoint else None
+    if scheduler_config is None:
+        scheduler_config = dict(name=args.scheduler, step_size=max(args.epochs // 2, 1), gamma=.1)
+        if checkpoint and checkpoint.get("scheduler"):
+            scheduler_config.update(step_size=checkpoint["scheduler"]["step_size"], gamma=checkpoint["scheduler"]["gamma"])
+    scheduler = (torch.optim.lr_scheduler.StepLR(optimizer, step_size=scheduler_config["step_size"], gamma=scheduler_config["gamma"])
+                 if args.scheduler == "step" else None)
     start_epoch = 1
     best_metric = float("-inf")
     resume_progress = None
     if args.checkpoint:
-        checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
         if checkpoint.get("labels") != list(DEFAULT_LABELS):
             raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
-        if "scheduler" in checkpoint:
+        if scheduler is not None and checkpoint.get("scheduler") is not None:
             scheduler.load_state_dict(checkpoint["scheduler"])
         saved_progress = checkpoint.get("training_progress", {})
         epoch_complete = bool(saved_progress.get("epoch_complete", True))
@@ -320,6 +391,9 @@ def main(argv=None) -> int:
         best_metric = float(checkpoint.get("best_metric", best_metric))
 
     config = {
+        "model_name": args.model, "model_config": model_config, "loss_config": loss_config,
+        "optimizer_config": optimizer_config, "scheduler_config": scheduler_config,
+        "selection_metric": args.selection_metric,
         "data_root": str(args.data_root.resolve()),
         "samples": args.samples,
         "base_dim": args.base_dim,
@@ -410,7 +484,8 @@ def main(argv=None) -> int:
             )
             metrics = compute_multilabel_metrics(targets, probabilities)
             val_ap = metrics["macro_average_precision"]
-            score = float(val_ap) if val_ap is not None else -valid_loss
+            selected = metrics["macro_roc_auc"] if args.selection_metric == "macro_auc" else val_ap
+            score = float(selected) if selected is not None else -valid_loss
             is_best = score > best_metric
             if is_best:
                 best_metric = score
@@ -425,7 +500,8 @@ def main(argv=None) -> int:
                     "pending_best": is_best,
                 }
             )
-            scheduler.step()
+            if scheduler is not None:
+                scheduler.step()
             if is_best:
                 _save_checkpoint(
                     args.output_dir / "best.pt",
@@ -446,6 +522,8 @@ def main(argv=None) -> int:
                 "train_loss": train_loss,
                 "valid_loss": valid_loss,
                 "validation_metrics": metrics,
+                "loss_config": loss_config,
+                "probability_logits": "calibrated" if args.loss == "paper" else "raw",
                 "seconds": time.perf_counter() - started,
                 "learning_rate": optimizer.param_groups[0]["lr"],
                 "device": str(device),

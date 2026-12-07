@@ -11,7 +11,8 @@ import pandas as pd
 import torch
 
 from dataloader import DEFAULT_LABELS, create_dataloaders
-from models import MSS_net
+from models.factory import build_model_from_checkpoint
+from utils.paper_loss import build_loss, prediction_logits
 from options import build_parser
 from train_interface import resolve_device
 from utils.metrics import compute_multilabel_metrics
@@ -95,8 +96,8 @@ def main(argv=None) -> int:
         seed=args.seed,
         max_test_records=args.max_test_records,
     )
-    model = MSS_net(nOUT=len(DEFAULT_LABELS), base_dim=base_dim).to(device)
-    model.load_state_dict(checkpoint["model"])
+    model = build_model_from_checkpoint(checkpoint, labels=DEFAULT_LABELS).to(device)
+    criterion = build_loss(checkpoint.get("loss_config", {"name": "bce"})).to(device)
     model.eval()
 
     ids, targets_all, probabilities_all = [], [], []
@@ -116,7 +117,7 @@ def main(argv=None) -> int:
         logits = model(inputs.to(device))
         ids.extend(int(value) for value in record_ids)
         targets_all.append(targets.numpy())
-        probabilities_all.append(torch.sigmoid(logits).cpu().numpy())
+        probabilities_all.append(torch.sigmoid(prediction_logits(logits, criterion)).cpu().numpy())
         completed_batches = batch_index + 1
         if (
             completed_batches % args.progress_every_batches == 0
@@ -153,6 +154,8 @@ def main(argv=None) -> int:
         "labels": list(DEFAULT_LABELS),
         "threshold": args.threshold,
         "smoke_max_test_batches": args.max_test_batches,
+        "loss_config": checkpoint.get("loss_config", {"name": "bce"}),
+        "probability_logits": "calibrated" if checkpoint.get("loss_config", {}).get("name") == "paper" else "raw",
     }
     with json_path.open("r", encoding="utf-8") as stream:
         output_summary = json.load(stream)

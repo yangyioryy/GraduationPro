@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -14,8 +15,39 @@ DEFAULT_DATA_ROOT = (
 )
 
 
+class ResolvedParser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        tokens = list(sys.argv[1:] if args is None else args)
+        result = super().parse_args(tokens, namespace)
+        explicit = {token.split("=")[0][2:].replace("-", "_") for token in tokens if token.startswith("--")}
+        result._explicit = explicit
+        if result.preset == "paper":
+            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, kv_stride=8, fusion_stride=1, optimizer="adam", learning_rate=.001, weight_decay=.1, batch_size=64, epochs=100, scheduler="none", selection_metric="macro_auc")
+            for key, value in defaults.items():
+                if key not in explicit:
+                    setattr(result, key, value)
+        if result.loss is None:
+            result.loss = "paper" if result.model == "paper" else "bce"
+        return result
+
+
 def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=description)
+    parser = ResolvedParser(description=description)
+    parser.add_argument("--preset", choices=["legacy", "paper"], default="legacy")
+    parser.add_argument("--model", choices=["legacy", "paper"], default="legacy")
+    parser.add_argument("--prior-path", type=Path)
+    parser.add_argument("--loss", choices=["bce", "paper"], default=None)
+    parser.add_argument("--tau", type=float, default=1.0)
+    parser.add_argument("--gamma-pos", type=float, default=0.0)
+    parser.add_argument("--gamma-neg", type=float, default=4.0)
+    parser.add_argument("--label-smoothing", type=float, default=0.0)
+    parser.add_argument("--fusion-dim", type=int, default=128)
+    parser.add_argument("--attention-heads", type=int, default=8)
+    parser.add_argument("--kv-stride", type=int, default=8)
+    parser.add_argument("--fusion-stride", type=int, default=1)
+    parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
+    parser.add_argument("--scheduler", choices=["step", "none"], default="step")
+    parser.add_argument("--selection-metric", choices=["macro_ap", "macro_auc"], default="macro_ap")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "runs" / "mssnet")
     parser.add_argument("--checkpoint", type=Path, default=None, help="Checkpoint to resume from")
