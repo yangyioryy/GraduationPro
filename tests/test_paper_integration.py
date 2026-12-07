@@ -47,6 +47,17 @@ def test_equation_five_and_bce_limit():
     assert torch.isfinite(loss(torch.tensor([[1000., -1000., 0.]]), y[:1]))
 
 
+@pytest.mark.parametrize("gamma_pos,gamma_neg", [(0.5, 0.5), (0.0, 4.0), (0.0, 0.0)])
+@pytest.mark.parametrize("targets", [[[1., 0.]], [[0., 1.]]])
+def test_extreme_logits_have_finite_loss_and_gradients(gamma_pos, gamma_neg, targets):
+    logits = torch.tensor([[1000., -1000.]], requires_grad=True)
+    criterion = PaperClassificationLoss([.2, .8], gamma_pos=gamma_pos, gamma_neg=gamma_neg)
+    loss = criterion(logits, torch.tensor(targets))
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert torch.isfinite(logits.grad).all()
+
+
 def test_preset_explicit_override_and_paper_default():
     args = build_parser().parse_args(["--preset", "paper", "--batch-size", "2", "--base-dim=8", "--epochs", "1"])
     assert (args.model, args.loss, args.optimizer, args.scheduler) == ("paper", "paper", "adam", "none")

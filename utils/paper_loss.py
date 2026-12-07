@@ -20,9 +20,13 @@ class PaperClassificationLoss(nn.Module):
 
     def forward(self, logits, targets):
         z = self.calibrated_logits(logits)
-        p = z.sigmoid()
+        log_positive, log_negative = F.logsigmoid(z), F.logsigmoid(-z)
+        # Log-domain factors avoid singular fractional-power derivatives when
+        # sigmoid saturates to exactly zero or one in floating point.
+        positive_factor = (self.gamma_pos * log_negative).exp() if self.gamma_pos else torch.ones_like(z)
+        negative_factor = (self.gamma_neg * log_positive).exp() if self.gamma_neg else torch.ones_like(z)
         y = targets * (1 - self.label_smoothing) + self.label_smoothing / 2
-        return (-(y * (1-p).pow(self.gamma_pos) * F.logsigmoid(z) + (1-y) * p.pow(self.gamma_neg) * F.logsigmoid(-z))).sum(dim=-1).mean()
+        return (-(y * positive_factor * log_positive + (1-y) * negative_factor * log_negative)).sum(dim=-1).mean()
 
     def config(self):
         return dict(name="paper", class_frequencies=self.class_frequencies.cpu().tolist(), tau=self.tau, gamma_pos=self.gamma_pos, gamma_neg=self.gamma_neg, label_smoothing=self.label_smoothing)
