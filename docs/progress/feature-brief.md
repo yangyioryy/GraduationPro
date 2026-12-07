@@ -1,46 +1,44 @@
-# MSS-Net PTB-XL Training and Inference Brief
+# MSS-Net 论文完整网络复现：范围草案
 
-## Goal
+日期：2026-12-07。状态：用户已确认，代码实现、测试和独立审查已完成。
 
-Turn the copied repository template into a focused, runnable PTB-XL project that trains `MSS_net` on the local 500 Hz ECG records and performs reproducible inference on the held-out test split.
+## 目标与来源
 
-## In Scope
+结合 docs/2026陈钰岭MICCAI.pdf、作者仓库 models/MSS-Net/ 和本项目 models/MSS_net.py，实现论文公开的完整网络机制。详细证据见 docs/reproduction/source-audit-2026-12-07.md。
 
-- Use only the `mssnet` Conda environment for dependency installation, training, tests, and inference.
-- Read PTB-XL metadata from `datasets/ptb-xl-1.0.3/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.3` and signals from its `records500` directory.
-- Default task: five diagnostic-superclass multilabel outputs: `NORM`, `MI`, `STTC`, `CD`, and `HYP`.
-- Use the official patient-respecting `strat_fold` split: folds 1-8 for training, fold 9 for validation, and fold 10 for testing.
-- Move the network into the `models` package, preserving the `MSS_net` architecture unless a concrete runtime defect must be fixed.
-- Replace or adapt the copied dataloader, training utilities, options, and entry points so they match PTB-XL and MSS-Net.
-- Add a separate inference/evaluation entry point that loads a checkpoint, reports multilabel metrics, and writes per-record probabilities/predictions.
-- Add focused tests and run a CPU smoke-training/inference path in the local environment.
-- Remove copied model or utility files only when they are proven unused by the final project.
-- Document exact PowerShell/Conda commands for smoke runs and full training.
+## 建议范围
 
-## Out of Scope
+1. 新增独立论文模型，保留旧 MSS_net 及其检查点加载路径供对照。
+2. 按公式 (1)–(4) 补齐 GRN、独立 AGSI、DCI 自适应残差门、softmax 多尺度加权融合。
+3. 按第 3.4 节实现 PGFA：冻结 ClinicalBERT 编码类别描述，交叉注意力，LN(H+Q) 和分类器。提供先验生成脚本与标签顺序/模型来源校验；缺少真实先验时完整模式明确报错。
+4. 接入当前 PTB-XL 训练/推理入口，区分新旧架构和检查点；增加公式 (5) 损失选项并记录假设。
+5. 默认保持五类顺序 NORM, MI, STTC, CD, HYP 及官方 folds 1–8 / 9 / 10。
+6. 使用 mssnet Conda 环境验证模块语义、前后向、检查点读写、有限真实 ECG 训练/推理；单独记录真实 ClinicalBERT 验证。
+7. 提供中文说明：论文/源码/工程假设对照、命令、资源要求及验证边界。
 
-- Medical or clinical validation of the model.
-- External-dataset validation.
-- Fabricating a full-convergence result when the available machine has no detected NVIDIA driver and only CPU execution is available.
-- Changing the classification target away from PTB-XL diagnostic superclasses without user confirmation.
+## 不在本次默认范围
 
-## Current Constraints
+- 自动运行 100 epoch 全量训练或占用远程 GPU。
+- 扩展到 CPSC2018、Shaoxing 或 PTB-XL 所有标签层级。
+- 承诺取得论文 AUC/F1，或把合成文本嵌入的离线测试称为完整 PGFA 验证。
+- 把新编写的诊断描述称为原作者未提供的原文。
 
-- `mssnet` resolves to `D:\miniconda3\envs\mssnet\python.exe` but currently has no PyTorch installation.
-- No `nvidia-smi` command or NVIDIA driver is detected, so verification must be CPU-compatible.
-- The dataset includes the required `ptbxl_database.csv`, `scp_statements.csv`, and `records500` files.
-- The copied training template currently assumes an unrelated 26-class dataset and cannot be used unchanged.
+## 验收
 
-## Acceptance Criteria
+- 输入 [B,12,L]，输出 [B,K] 原始 logits。
+- 频谱门、DCI 动态门、尺度 softmax 和 PGFA 可单独验证；退化行为、归一化轴、有限值和梯度正确。
+- 缺先验、错误标签顺序/维度和无效配置必须明确报错。
+- 旧模型接口与既有训练进度/中断恢复能力保持可用；新模型 checkpoint 可恢复。
+- 分开报告离线测试、真实文本先验、真实 ECG 冒烟和完整实验指标。
 
-1. A clean checkout plus the documented `mssnet` environment setup can load PTB-XL records and construct deterministic official train/validation/test splits.
-2. `MSS_net` accepts a PTB-XL batch and returns logits shaped `[batch_size, 5]`.
-3. A bounded smoke training run completes, saves a resumable checkpoint, and records validation metrics.
-4. The inference command loads that checkpoint, evaluates the test split, and writes a machine-readable prediction file.
-5. Automated tests cover label mapping, split selection, signal shaping, model forward behavior, checkpoint loading, and metric/output basics.
+## 已验证与未确定
 
-## Confirmed Decisions
+作者 checkout 本地 HEAD 为 baefe264df0a45637b25d7cbe8fd64b8e6516707；只核查本地内容，未查询远端最新版本。
+作者模型构造错误已在 mssnet 环境实测。当前 torch 为 2.15.0+cpu，CUDA 不可用，transformers 未安装；未发现 ClinicalBERT 缓存及作者的文本嵌入/生成脚本。
+论文未充分披露 encoder 宽度/深度、频谱统计、alpha 粒度、文本编码规则和损失超参数。正式设计必须逐项给出选择及依据。
 
-- Use the five diagnostic-superclass labels and official folds 1-8/9/10.
-- Run a real bounded CPU smoke-training and inference verification locally, while also providing a full-training command for suitable hardware.
-- Confirmation received on 2026-12-02.
+## 工作流
+
+使用 feature-dev，多 agent 模式；architect/coder/reviewer 均从各自角色文件解析为 gpt-6.1-sol。
+用户确认按已解释的方案开始实现；范围、设计、实现、测试和独立审查已完成。最终记录见 docs/reproduction/implementation-2026-12-07.md。
+此前完成任务的 progress 文档已复制至 docs/archives/before-paper-reproduction-2026-12-07/。
