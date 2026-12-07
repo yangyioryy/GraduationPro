@@ -66,6 +66,15 @@ def test_preset_explicit_override_and_paper_default():
     assert build_parser().parse_args([]).loss == "bce"
 
 
+@pytest.mark.parametrize("switch", ["--base-d", "--base-d=8", "--learning-r"])
+def test_abbreviated_switches_cannot_bypass_explicit_configuration(switch):
+    tokens = ["--preset", "paper", switch]
+    if "=" not in switch:
+        tokens.append("8")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(tokens)
+
+
 def test_frequencies_use_all_training_metadata(monkeypatch):
     frame = pd.DataFrame({"strat_fold": [1, 8, 9, 10], "target": [np.array([1,0]), np.array([0,1]), np.array([1,1]), np.array([1,1])]})
     monkeypatch.setattr("train_interface.load_ptbxl_metadata", lambda path: frame)

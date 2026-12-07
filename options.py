@@ -16,6 +16,10 @@ DEFAULT_DATA_ROOT = (
 
 
 class ResolvedParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def parse_args(self, args=None, namespace=None):
         tokens = list(sys.argv[1:] if args is None else args)
         result = super().parse_args(tokens, namespace)
