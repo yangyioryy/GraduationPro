@@ -86,6 +86,11 @@ class PaperNetworkTests(unittest.TestCase):
         self.assertNotIn('prior_embeddings', dict(module.named_parameters()))
         fused = torch.randn(2, 16, 12, 8)
         output = module(fused)
+        memory = (fused + module.lead_embedding).flatten(2).transpose(1, 2)
+        query = module.prior_projection(module.prior_embeddings).unsqueeze(0).expand(2, -1, -1)
+        attended, _ = module.attention(query, memory, memory, need_weights=False)
+        expected = module.classifier(module.norm(attended + query)).squeeze(-1)
+        torch.testing.assert_close(output, expected)
         self.assertFalse(torch.allclose(output[:, 0], output[:, 1]))
         output.square().sum().backward()
         self.assertIsNone(anchors.grad)
@@ -95,6 +100,32 @@ class PaperNetworkTests(unittest.TestCase):
         expected = module.classifier(module.norm(module.prior_projection(module.prior_embeddings))).squeeze(-1)
         torch.testing.assert_close(module(fused), expected.expand(2, -1))
 
+    def test_named_lead_identity_changes_attention_prediction(self):
+        module = PriorGuidedFeatureAggregation(torch.tensor([[1., 0., 0., 0.]]), 4, 1).eval()
+        with torch.no_grad():
+            module.prior_projection.weight.copy_(torch.eye(4))
+            module.prior_projection.bias.zero_()
+            module.attention.in_proj_weight.copy_(torch.eye(4).repeat(3, 1))
+            module.attention.in_proj_bias.zero_()
+            module.attention.out_proj.weight.copy_(torch.eye(4))
+            module.attention.out_proj.bias.zero_()
+            module.lead_embedding.zero_()
+            module.lead_embedding[0, 0, 0, 0] = 2.
+            module.classifier.weight.copy_(torch.tensor([[0., 1., 0., 0.]]))
+            module.classifier.bias.zero_()
+        features = torch.zeros(1, 4, 12, 2)
+        features[0, 1, 0, :] = 3.
+        features[0, 1, 1, :] = -1.
+        permutation = [1, 0] + list(range(2, 12))
+        swapped = features[:, :, permutation, :]
+        self.assertGreater((module(features) - module(swapped)).abs().item(), 0.1)
+        # Removing identity restores set-permutation invariance as a control.
+        with torch.no_grad():
+            module.lead_embedding.zero_()
+        torch.testing.assert_close(module(features), module(swapped))
+        with self.assertRaises(ValueError):
+            module(torch.zeros(1, 4, 11, 2))
+
     def test_checkpoint_roundtrip(self):
         model = self.model().eval()
         x = torch.randn(2, 12, 129)
@@ -103,8 +134,10 @@ class PaperNetworkTests(unittest.TestCase):
         stream.seek(0)
         state = torch.load(stream, weights_only=True)
         self.assertIn('pgfa.prior_embeddings', state)
+        self.assertIn('pgfa.lead_embedding', state)
         restored = self.model().eval()
         restored.load_state_dict(state, strict=True)
+        torch.testing.assert_close(restored.pgfa.lead_embedding, model.pgfa.lead_embedding, rtol=0, atol=0)
         torch.testing.assert_close(model(x), restored(x), rtol=0, atol=0)
 
     def test_invalid_configuration_and_inputs(self):

@@ -1,4 +1,4 @@
-﻿"""Paper-equation MSS-Net reconstruction; see docs/progress/design.md assumptions."""
+"""Paper-equation MSS-Net reconstruction; see docs/progress/design.md assumptions."""
 from __future__ import annotations
 
 import torch
@@ -133,12 +133,17 @@ class PriorGuidedFeatureAggregation(nn.Module):
             raise ValueError("prior_embeddings must be a finite nonempty floating [K,E] tensor")
         self.register_buffer("prior_embeddings", prior_embeddings.detach().clone().float(), persistent=True)
         self.prior_projection = nn.Linear(prior_embeddings.shape[1], dim)
+        # Named ECG lead identity; shared temporal encoders alone are equivariant.
+        self.lead_embedding = nn.Parameter(torch.empty(1, dim, 12, 1))
+        nn.init.trunc_normal_(self.lead_embedding, std=0.02)
         self.attention = nn.MultiheadAttention(dim, num_heads, dropout=dropout, batch_first=True)
         self.norm = nn.LayerNorm(dim)
         self.classifier = nn.Linear(dim, 1)
 
     def forward(self, fused):
-        tokens = fused.flatten(2).transpose(1, 2)
+        if fused.ndim != 4 or fused.shape[2] != 12:
+            raise ValueError("PGFA features must have shape [B,D,12,T]")
+        tokens = (fused + self.lead_embedding).flatten(2).transpose(1, 2)
         query = self.prior_projection(self.prior_embeddings).unsqueeze(0).expand(fused.shape[0], -1, -1)
         h, _ = self.attention(query, tokens, tokens, need_weights=False)
         return self.classifier(self.norm(h + query)).squeeze(-1)
