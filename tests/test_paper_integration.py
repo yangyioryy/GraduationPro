@@ -132,8 +132,10 @@ def test_paper_revision_checkpoint_compatibility(revision, monkeypatch):
         # Exact shape of pre-revision architecture metadata, with no added parameters.
         del checkpoint["model_config"]["revision"]
         assert not any(k.startswith("dci.output_norm.") for k in checkpoint["model"])
+    del checkpoint["model_config"]["prior_mode"]  # Both historical revisions predate this option.
     restored = build_model_from_checkpoint(checkpoint, labels=DEFAULT_LABELS).eval()
     assert restored.model_config["revision"] == revision
+    assert restored.model_config["prior_mode"] == "raw"
     assert restored.dci.kv_stride == (8 if revision == 1 else 1)
     assert set(restored.state_dict()) == set(model.state_dict())
     x = torch.randn(2, 12, 129)
@@ -157,6 +159,35 @@ def test_paper_revision_checkpoint_compatibility(revision, monkeypatch):
         invalid_config = {**model.model_config, "revision": invalid}
         with pytest.raises(ValueError, match="revision"):
             build_model("paper", labels=DEFAULT_LABELS, model_config=invalid_config, prior_payload=prior_fixture())
+
+
+def test_centered_prior_checkpoint_and_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr("models.factory.validate_clinical_prior", lambda p, labels: validate_clinical_prior(p, labels, allow_synthetic=True))
+    args = build_parser().parse_args(["--preset", "paper", "--prior-mode", "centered",
+                                     "--base-dim", "8", "--fusion-dim", "16", "--attention-heads", "2"])
+    assert (args.optimizer, args.learning_rate, args.weight_decay, args.paper_revision) == ("adam", .001, .1, 2)
+    prior = prior_fixture()
+    original = prior["embeddings"].clone()
+    model = build_model("paper", labels=DEFAULT_LABELS, model_config=architecture_config(args), prior_payload=prior).eval()
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
+    config = dict(model_config=model.model_config, optimizer_config=dict(name="adam", lr=.001, weight_decay=.1))
+    path = tmp_path / "centered.pt"
+    _save_checkpoint(path, model, optimizer, None, 1, .5, config)
+    checkpoint = torch.load(path, weights_only=False)
+    assert checkpoint["model_config"]["prior_mode"] == "centered"
+    torch.testing.assert_close(checkpoint["model"]["pgfa.prior_embeddings"], original, rtol=0, atol=0)
+    restored = build_model_from_checkpoint(checkpoint, labels=DEFAULT_LABELS).eval()
+    x = torch.randn(2, 12, 129)
+    with torch.no_grad():
+        torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
+    torch.testing.assert_close(prior["embeddings"], original, rtol=0, atol=0)
+    resume = build_parser().parse_args([])
+    restore_resume_options(resume, checkpoint)
+    assert (resume.prior_mode, resume.optimizer, resume.learning_rate, resume.weight_decay) == ("centered", "adam", .001, .1)
+    with pytest.raises(ValueError, match="prior-mode.*contradicts"):
+        restore_resume_options(build_parser().parse_args(["--prior-mode", "raw"]), checkpoint)
+    with pytest.raises(ValueError, match="prior_mode"):
+        build_model("paper", labels=DEFAULT_LABELS, model_config={"prior_mode": "unknown"}, prior_payload=prior)
 
 
 def test_validation_uses_calibrated_probabilities():

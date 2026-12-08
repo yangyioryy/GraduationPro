@@ -127,7 +127,7 @@ class GatedScaleFusion(nn.Module):
 
 
 class PriorGuidedFeatureAggregation(nn.Module):
-    def __init__(self, prior_embeddings, dim=128, num_heads=8, dropout=0.0):
+    def __init__(self, prior_embeddings, dim=128, num_heads=8, dropout=0.0, prior_mode="raw"):
         super().__init__()
         _heads(dim, num_heads)
         if (not isinstance(prior_embeddings, torch.Tensor) or prior_embeddings.ndim != 2
@@ -135,6 +135,10 @@ class PriorGuidedFeatureAggregation(nn.Module):
                 or not torch.isfinite(prior_embeddings).all()):
             raise ValueError("prior_embeddings must be a finite nonempty floating [K,E] tensor")
         self.register_buffer("prior_embeddings", prior_embeddings.detach().clone().float(), persistent=True)
+        if prior_mode not in ("raw", "centered"):
+            raise ValueError("prior_mode must be raw or centered")
+        self.prior_mode = prior_mode
+        self.effective_prior_embeddings()  # Reject degenerate centered anchors before initialization.
         self.prior_projection = nn.Linear(prior_embeddings.shape[1], dim)
         # Named ECG lead identity; shared temporal encoders alone are equivariant.
         self.lead_embedding = nn.Parameter(torch.empty(1, dim, 12, 1))
@@ -143,11 +147,24 @@ class PriorGuidedFeatureAggregation(nn.Module):
         self.norm = nn.LayerNorm(dim)
         self.classifier = nn.Linear(dim, 1)
 
+    def effective_prior_embeddings(self):
+        """Transform frozen raw anchors once per use, retaining their mean row norm."""
+        raw = self.prior_embeddings
+        if self.prior_mode == "raw":
+            return raw
+        centered = raw - raw.mean(dim=0, keepdim=True)
+        norms = torch.linalg.vector_norm(centered, dim=1, keepdim=True)
+        scale = torch.linalg.vector_norm(raw, dim=1).mean()
+        tolerance = 1e-6 * scale.clamp_min(1.0)
+        if not torch.isfinite(norms).all() or not torch.isfinite(scale) or (norms <= tolerance).any():
+            raise ValueError("centered priors contain zero or nearly zero rows")
+        return centered / norms * scale
+
     def forward(self, fused):
         if fused.ndim != 4 or fused.shape[2] != 12:
             raise ValueError("PGFA features must have shape [B,D,12,T]")
         tokens = (fused + self.lead_embedding).flatten(2).transpose(1, 2)
-        query = self.prior_projection(self.prior_embeddings).unsqueeze(0).expand(fused.shape[0], -1, -1)
+        query = self.prior_projection(self.effective_prior_embeddings()).unsqueeze(0).expand(fused.shape[0], -1, -1)
         h, _ = self.attention(query, tokens, tokens, need_weights=False)
         return self.classifier(self.norm(h + query)).squeeze(-1)
 
@@ -155,7 +172,8 @@ class PriorGuidedFeatureAggregation(nn.Module):
 class MSSNetPaper(nn.Module):
     """Raw-logit network with explicit frozen class anchors, independent of file I/O."""
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
-                 num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2):
+                 num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2,
+                 prior_mode="raw"):
         super().__init__()
         if type(revision) is not int or revision not in (1, 2):
             raise ValueError("paper revision must be 1 or 2")
@@ -168,7 +186,7 @@ class MSSNetPaper(nn.Module):
         _heads(fusion_dim, num_heads)
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0,1)")
-        self.pgfa = PriorGuidedFeatureAggregation(prior_embeddings, fusion_dim, num_heads, dropout)
+        self.pgfa = PriorGuidedFeatureAggregation(prior_embeddings, fusion_dim, num_heads, dropout, prior_mode)
         if prior_embeddings.shape[0] != nOUT:
             raise ValueError("prior row count must equal nOUT")
         self.stem = nn.Conv2d(1, base_dim, (1, 15), stride=(1, 2), padding=(0, 7))

@@ -8,6 +8,8 @@
 
 2026-12-08 更新：新建 paper 模型默认 revision 2，补上 DCI 末端归一化，默认完整 K/V，并启用标签平滑（0.1 为假设系数）。旧检查点按 revision 1 兼容读取。CPU 对照中固定预测塌缩仍未修复；不要把通过软件检查当作有效训练。修改与证据见 [论文对齐验证报告](docs/reproduction/paper-alignment-validation-2026-12-08.md)。
 
+文本先验另有可选 `--prior-mode centered` 实验：去除五个类别向量的共同成分，再统一到原平均范数，保留冻结的原始向量与 `H + Q`。默认仍为 `raw`；检查点保存处理模式。它不会自动更改 Adam、学习率或权重衰减。结果见 [先验预处理对照](docs/reproduction/prior-centering-experiment-2026-12-08.md)。
+
 新增独立 `MSSNetPaper`，覆盖 GRN、FFT 通道调制 AGSI、DCI 自适应残差、三尺度 softmax 融合和冻结 ClinicalBERT 先验引导的 PGFA。默认仍为旧版 `legacy`；论文配置使用 `--preset paper`，需要先生成有来源记录的真实文本先验。
 
 运行命令、形状流、公式 (1)–(5) 对应、检查点兼容性与复现假设见 [论文机制实现与运行指南](docs/reproduction/implementation-2026-12-07.md)。这是公开机制重建；已通过 48 项软件测试、真实 ClinicalBERT 先验生成及小规模 CPU 训练、恢复和推理；不代表已完成 100 epochs 或复现论文性能。下文原有默认命令继续描述 legacy 模型。

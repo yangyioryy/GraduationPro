@@ -275,7 +275,7 @@ def architecture_config(args):
     if args.model == "paper":
         config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
                       kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0,
-                      revision=args.paper_revision)
+                      revision=args.paper_revision, prior_mode=args.prior_mode)
     return config
 
 

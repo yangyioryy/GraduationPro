@@ -42,6 +42,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--preset", choices=["legacy", "paper"], default="legacy")
     parser.add_argument("--model", choices=["legacy", "paper"], default="legacy")
     parser.add_argument("--prior-path", type=Path)
+    parser.add_argument("--prior-mode", choices=["raw", "centered"], default="raw",
+                        help="Optional centered, row-normalized priors at the original mean row norm")
     parser.add_argument("--loss", choices=["bce", "paper"], default=None)
     parser.add_argument("--tau", type=float, default=1.0)
     parser.add_argument("--gamma-pos", type=float, default=0.0)
