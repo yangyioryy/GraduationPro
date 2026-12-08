@@ -61,7 +61,9 @@ def test_extreme_logits_have_finite_loss_and_gradients(gamma_pos, gamma_neg, tar
 def test_preset_explicit_override_and_paper_default():
     args = build_parser().parse_args(["--preset", "paper", "--batch-size", "2", "--base-dim=8", "--epochs", "1"])
     assert (args.model, args.loss, args.optimizer, args.scheduler) == ("paper", "paper", "adam", "warmup_cosine")
-    assert (args.batch_size, args.base_dim, args.epochs, args.weight_decay) == (2, 8, 1, .1)
+    assert (args.batch_size, args.base_dim, args.epochs, args.weight_decay) == (2, 8, 1, 0.)
+    assert build_parser().parse_args(["--preset", "paper", "--weight-decay", ".1"]).weight_decay == .1
+    assert build_parser().parse_args([]).weight_decay == 1e-4
     assert build_parser().parse_args(["--model", "paper"]).loss == "paper"
     assert build_parser().parse_args([]).loss == "bce"
 
@@ -99,6 +101,9 @@ def test_paper_self_contained_round_trip_and_resume(tmp_path, monkeypatch):
     resume = build_parser().parse_args([])
     restore_resume_options(resume, checkpoint)
     assert (resume.model, resume.base_dim, resume.fusion_dim, resume.attention_heads, resume.optimizer, resume.scheduler, resume.samples) == ("paper",8,16,2,"adam","none",129)
+    assert resume.weight_decay == .1  # Existing checkpoints retain their original decay.
+    with pytest.raises(ValueError, match="weight-decay.*contradicts"):
+        restore_resume_options(build_parser().parse_args(["--weight-decay", "0"]), checkpoint)
     contradictory = build_parser().parse_args(["--base-dim", "16"])
     with pytest.raises(ValueError, match="contradicts"):
         restore_resume_options(contradictory, checkpoint)
@@ -165,12 +170,12 @@ def test_centered_prior_checkpoint_and_resume(tmp_path, monkeypatch):
     monkeypatch.setattr("models.factory.validate_clinical_prior", lambda p, labels: validate_clinical_prior(p, labels, allow_synthetic=True))
     args = build_parser().parse_args(["--preset", "paper", "--prior-mode", "centered",
                                      "--base-dim", "8", "--fusion-dim", "16", "--attention-heads", "2"])
-    assert (args.optimizer, args.learning_rate, args.weight_decay, args.paper_revision) == ("adam", .001, .1, 2)
+    assert (args.optimizer, args.learning_rate, args.weight_decay, args.paper_revision) == ("adam", .001, 0., 2)
     prior = prior_fixture()
     original = prior["embeddings"].clone()
     model = build_model("paper", labels=DEFAULT_LABELS, model_config=architecture_config(args), prior_payload=prior).eval()
     optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
-    config = dict(model_config=model.model_config, optimizer_config=dict(name="adam", lr=.001, weight_decay=.1))
+    config = dict(model_config=model.model_config, optimizer_config=dict(name="adam", lr=.001, weight_decay=args.weight_decay))
     path = tmp_path / "centered.pt"
     _save_checkpoint(path, model, optimizer, None, 1, .5, config)
     checkpoint = torch.load(path, weights_only=False)
@@ -183,7 +188,7 @@ def test_centered_prior_checkpoint_and_resume(tmp_path, monkeypatch):
     torch.testing.assert_close(prior["embeddings"], original, rtol=0, atol=0)
     resume = build_parser().parse_args([])
     restore_resume_options(resume, checkpoint)
-    assert (resume.prior_mode, resume.optimizer, resume.learning_rate, resume.weight_decay) == ("centered", "adam", .001, .1)
+    assert (resume.prior_mode, resume.optimizer, resume.learning_rate, resume.weight_decay) == ("centered", "adam", .001, 0.)
     with pytest.raises(ValueError, match="prior-mode.*contradicts"):
         restore_resume_options(build_parser().parse_args(["--prior-mode", "raw"]), checkpoint)
     with pytest.raises(ValueError, match="prior_mode"):

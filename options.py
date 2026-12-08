@@ -26,7 +26,9 @@ class ResolvedParser(argparse.ArgumentParser):
         explicit = {token.split("=")[0][2:].replace("-", "_") for token in tokens if token.startswith("--")}
         result._explicit = explicit
         if result.preset == "paper":
-            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=.1, batch_size=64, epochs=100, scheduler="warmup_cosine", schedule_epochs=100, selection_metric="macro_auc")
+            # CPU causal controls support disabling coupled L2 for new paper runs.
+            # Explicit overrides and saved checkpoint settings still take precedence.
+            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=0., batch_size=64, epochs=100, scheduler="warmup_cosine", schedule_epochs=100, selection_metric="macro_auc")
             for key, value in defaults.items():
                 if key not in explicit:
                     setattr(result, key, value)

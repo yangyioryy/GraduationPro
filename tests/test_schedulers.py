@@ -24,7 +24,7 @@ def advance(optimizer, scheduler):
 def test_author_learning_rates_and_fixed_horizon():
     args, config, _, optimizer, scheduler = setup_schedule(["--epochs", "5"])
     assert config["schedule_epochs"] == 100
-    assert (args.optimizer, args.learning_rate, args.weight_decay) == ("adam", .001, .1)
+    assert (args.optimizer, args.learning_rate, args.weight_decay) == ("adam", .001, 0.)
     rates = []
     for _ in range(100):
         rates.append(optimizer.param_groups[0]["lr"])

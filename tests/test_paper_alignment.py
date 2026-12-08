@@ -7,7 +7,7 @@ from options import build_parser
 
 def test_paper_preset_keeps_optimizer_and_activates_stated_mechanisms():
     args = build_parser().parse_args(["--preset", "paper", "--batch-size", "8"])
-    assert (args.optimizer, args.learning_rate, args.weight_decay) == ("adam", .001, .1)
+    assert (args.optimizer, args.learning_rate, args.weight_decay) == ("adam", .001, 0.)
     assert args.batch_size == 8
     assert args.kv_stride == 1
     assert args.label_smoothing > 0
