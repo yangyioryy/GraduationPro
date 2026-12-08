@@ -28,7 +28,7 @@ class ResolvedParser(argparse.ArgumentParser):
         if result.preset == "paper":
             # CPU causal controls support disabling coupled L2 for new paper runs.
             # Explicit overrides and saved checkpoint settings still take precedence.
-            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=0., batch_size=64, epochs=100, scheduler="warmup_cosine", schedule_epochs=100, selection_metric="macro_auc")
+            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=0., batch_size=64, epochs=100, scheduler="warmup_cosine", schedule_epochs=100, selection_metric="macro_auc", attention_backend="math")
             for key, value in defaults.items():
                 if key not in explicit:
                     setattr(result, key, value)
@@ -36,6 +36,8 @@ class ResolvedParser(argparse.ArgumentParser):
             result.kv_stride = 8 if result.paper_revision == 1 else 1
         if result.loss is None:
             result.loss = "paper" if result.model == "paper" else "bce"
+        if result.model == "paper" and "attention_backend" not in explicit:
+            result.attention_backend = "math"
         return result
 
 
@@ -54,6 +56,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
                         help="Paper preset assumes 0.1; the paper does not specify the coefficient")
     parser.add_argument("--fusion-dim", type=int, default=128)
     parser.add_argument("--paper-revision", type=int, choices=[1, 2], default=2)
+    parser.add_argument("--attention-backend", choices=["auto", "math"], default="auto",
+                        help="Runtime SDPA policy; math avoids some fused-kernel numerical failures but can use more memory")
     parser.add_argument("--attention-heads", type=int, default=8)
     parser.add_argument("--kv-stride", type=int, default=1,
                         help="DCI temporal K/V stride; >1 is a computational approximation")
