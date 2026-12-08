@@ -274,7 +274,8 @@ def architecture_config(args):
     config = {"base_dim": args.base_dim}
     if args.model == "paper":
         config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
-                      kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0)
+                      kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0,
+                      revision=args.paper_revision)
     return config
 
 
@@ -293,7 +294,8 @@ def restore_resume_options(args, checkpoint):
         raise ValueError("Explicit --preset contradicts checkpoint architecture")
     saved = checkpoint.get("config", {})
     values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"))
-    values.update({("attention_heads" if k == "num_heads" else k): v for k, v in architecture.items() if k != "dropout"})
+    names = {"num_heads": "attention_heads", "revision": "paper_revision"}
+    values.update({names.get(k, k): v for k, v in architecture.items() if k != "dropout"})
     for key in ("samples", "batch_size", "seed"):
         if key in saved:
             values[key] = saved[key]

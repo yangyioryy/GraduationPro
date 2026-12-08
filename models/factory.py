@@ -2,7 +2,16 @@
 from .MSS_net import MSS_net
 from utils.clinical_prior import validate_clinical_prior
 
-PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=8, fusion_stride=1, dropout=0.0)
+PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2)
+
+
+def _paper_config(config):
+    if set(config) - set(PAPER_DEFAULTS):
+        raise ValueError("Unknown paper architecture settings")
+    revision = config.get("revision", 2)
+    if type(revision) is not int or revision not in (1, 2):
+        raise ValueError("paper revision must be 1 or 2")
+    return {**PAPER_DEFAULTS, "kv_stride": 8 if revision == 1 else 1, **config}
 
 def build_model(model_name, *, labels, model_config, prior_payload=None):
     config = dict(model_config)
@@ -14,9 +23,7 @@ def build_model(model_name, *, labels, model_config, prior_payload=None):
     elif model_name == "paper":
         from .mssnet_paper import MSSNetPaper
         prior = validate_clinical_prior(prior_payload, labels)
-        if set(config) - set(PAPER_DEFAULTS):
-            raise ValueError("Unknown paper architecture settings")
-        config = {**PAPER_DEFAULTS, **config}
+        config = _paper_config(config)
         model = MSSNetPaper(nOUT=len(labels), prior_embeddings=prior["embeddings"], **config)
         model.prior_metadata = prior["metadata"]
     else:
@@ -40,8 +47,16 @@ def checkpoint_architecture(checkpoint):
         if name == "paper":
             raise ValueError("Paper checkpoint requires complete model_config")
         config = {"base_dim": int(state["inconv.0.weight"].shape[0])}
-    if name == "paper" and set(config) != set(PAPER_DEFAULTS):
-        raise ValueError("Paper checkpoint requires complete architecture settings")
+    if name == "paper":
+        config = dict(config)
+        # Pre-revision checkpoints used the original unnormalized forward path.
+        config.setdefault("revision", 1)
+        if set(config) != set(PAPER_DEFAULTS):
+            raise ValueError("Paper checkpoint requires complete architecture settings")
+        config = _paper_config(config)
+        has_norm = any(k.startswith("dci.output_norm.") for k in state)
+        if has_norm != (config["revision"] == 2):
+            raise ValueError("Paper revision contradicts checkpoint normalization state")
     return name, config
 
 def build_model_from_checkpoint(checkpoint, *, labels):

@@ -53,7 +53,7 @@ class PaperNetworkTests(unittest.TestCase):
         torch.testing.assert_close(module(x), expected)
 
     def test_dci_equation_zero_h_and_input_dependent_gate(self):
-        module = DualCrossScaleInteraction(8, 2, kv_stride=3)
+        module = DualCrossScaleInteraction(8, 2, kv_stride=3, normalize_output=False)
         rhythm, morphology = torch.randn(2, 8, 12, 9), torch.randn(2, 8, 12, 9)
         output, diag = module(rhythm, morphology, True)
         torch.testing.assert_close(output, rhythm + diag['alpha'] * diag['attention_output'])

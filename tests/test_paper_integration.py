@@ -120,6 +120,45 @@ def test_legacy_round_trip_and_unknown_rejection():
         build_model_from_checkpoint(dict(model={}, labels=list(DEFAULT_LABELS)), labels=DEFAULT_LABELS)
 
 
+@pytest.mark.parametrize("revision", [1, 2])
+def test_paper_revision_checkpoint_compatibility(revision, monkeypatch):
+    monkeypatch.setattr("models.factory.validate_clinical_prior", lambda p, labels: validate_clinical_prior(p, labels, allow_synthetic=True))
+    args = build_parser().parse_args(["--preset", "paper", "--paper-revision", str(revision),
+                                     "--base-dim", "8", "--fusion-dim", "16", "--attention-heads", "2"])
+    model = build_model("paper", labels=DEFAULT_LABELS, model_config=architecture_config(args), prior_payload=prior_fixture()).eval()
+    checkpoint = dict(model_name="paper", model_config=dict(model.model_config),
+                      model=model.state_dict(), labels=list(DEFAULT_LABELS), prior_metadata=model.prior_metadata)
+    if revision == 1:
+        # Exact shape of pre-revision architecture metadata, with no added parameters.
+        del checkpoint["model_config"]["revision"]
+        assert not any(k.startswith("dci.output_norm.") for k in checkpoint["model"])
+    restored = build_model_from_checkpoint(checkpoint, labels=DEFAULT_LABELS).eval()
+    assert restored.model_config["revision"] == revision
+    assert restored.dci.kv_stride == (8 if revision == 1 else 1)
+    assert set(restored.state_dict()) == set(model.state_dict())
+    x = torch.randn(2, 12, 129)
+    with torch.no_grad():
+        torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
+        features = restored.forward_features(x)
+        raw = features["Frhy"] + features["alpha"] * features["attention_output"]
+        expected = raw if revision == 1 else F.layer_norm(raw.permute(0, 2, 3, 1), (32,), eps=1e-6).permute(0, 3, 1, 2)
+        torch.testing.assert_close(features["F3"], expected, rtol=0, atol=0)
+    resume = build_parser().parse_args([])
+    restore_resume_options(resume, checkpoint)
+    assert resume.paper_revision == revision
+    conflict = build_parser().parse_args(["--paper-revision", str(3 - revision)])
+    with pytest.raises(ValueError, match="contradicts"):
+        restore_resume_options(conflict, checkpoint)
+    contradictory = copy.deepcopy(checkpoint)
+    contradictory["model_config"]["revision"] = 3 - revision
+    with pytest.raises(ValueError, match="contradicts"):
+        build_model_from_checkpoint(contradictory, labels=DEFAULT_LABELS)
+    for invalid in (0, 3, True, 1.0, "2"):
+        invalid_config = {**model.model_config, "revision": invalid}
+        with pytest.raises(ValueError, match="revision"):
+            build_model("paper", labels=DEFAULT_LABELS, model_config=invalid_config, prior_payload=prior_fixture())
+
+
 def test_validation_uses_calibrated_probabilities():
     model = torch.nn.Identity()
     loss = PaperClassificationLoss([.2, .8])

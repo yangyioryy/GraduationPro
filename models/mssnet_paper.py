@@ -69,7 +69,7 @@ class AdaptiveGatedSpectralInjection(nn.Module):
 
 class DualCrossScaleInteraction(nn.Module):
     """Leadwise cross-attention followed by a token/channel adaptive residual."""
-    def __init__(self, dim, num_heads=8, kv_stride=8, dropout=0.0):
+    def __init__(self, dim, num_heads=8, kv_stride=1, dropout=0.0, normalize_output=True):
         super().__init__()
         _heads(dim, num_heads)
         _positive("kv_stride", kv_stride)
@@ -77,6 +77,7 @@ class DualCrossScaleInteraction(nn.Module):
         self.saliency = nn.Conv2d(2, 1, (1, 7), padding=(0, 3))
         self.attention = nn.MultiheadAttention(dim, num_heads, dropout=dropout, batch_first=True)
         self.gate = nn.Sequential(nn.Conv2d(2 * dim, dim, 1), nn.GELU(), nn.Conv2d(dim, dim, 1))
+        self.output_norm = nn.LayerNorm(dim, eps=1e-6) if normalize_output else None
 
     def forward(self, rhythm, morphology, return_diagnostics=False):
         mask = torch.sigmoid(self.saliency(torch.cat((morphology.mean(1, keepdim=True),
@@ -91,6 +92,8 @@ class DualCrossScaleInteraction(nn.Module):
         h = h.reshape(b, leads, time, c).permute(0, 3, 1, 2)
         alpha = torch.sigmoid(self.gate(torch.cat((rhythm, h), dim=1)))
         output = rhythm + alpha * h
+        if self.output_norm is not None:
+            output = self.output_norm(output.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
         if return_diagnostics:
             return output, {"attention_output": h, "alpha": alpha, "saliency": mask}
         return output
@@ -152,8 +155,13 @@ class PriorGuidedFeatureAggregation(nn.Module):
 class MSSNetPaper(nn.Module):
     """Raw-logit network with explicit frozen class anchors, independent of file I/O."""
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
-                 num_heads=8, kv_stride=8, fusion_stride=1, dropout=0.0):
+                 num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2):
         super().__init__()
+        if type(revision) is not int or revision not in (1, 2):
+            raise ValueError("paper revision must be 1 or 2")
+        self.revision = revision
+        if kv_stride is None:
+            kv_stride = 8 if revision == 1 else 1
         for name, value in (("nOUT", nOUT), ("base_dim", base_dim), ("fusion_dim", fusion_dim)):
             _positive(name, value)
         _heads(4 * base_dim, num_heads)
@@ -169,7 +177,8 @@ class MSSNetPaper(nn.Module):
         self.downsamples = nn.ModuleList(nn.Conv2d(d, 2 * d, (1, 3), stride=(1, 2), padding=(0, 1))
                                          for d in (base_dim, 2 * base_dim))
         self.agsi = AdaptiveGatedSpectralInjection(4 * base_dim)
-        self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout)
+        self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout,
+                                             normalize_output=revision >= 2)
         self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride)
 
     def forward_features(self, x):
