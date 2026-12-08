@@ -6,6 +6,8 @@
 
 ## 论文机制实现（2026-12-07）
 
+最新训练入口已加入作者代码中的 3 轮线性 warmup + 余弦学习率调度。可以先跑 5 轮，同时固定 `--schedule-epochs 100`，再从检查点续训；学习率不会重启。请使用更新后的 [Linux 训练指令](docs/reproduction/全量训练复现指令.md)，验证边界见 [调度验证记录](docs/reproduction/warmup-cosine-validation-2026-12-08.md)。
+
 2026-12-08 更新：新建 paper 模型默认 revision 2，补上 DCI 末端归一化，默认完整 K/V，并启用标签平滑（0.1 为假设系数）。旧检查点按 revision 1 兼容读取。CPU 对照中固定预测塌缩仍未修复；不要把通过软件检查当作有效训练。修改与证据见 [论文对齐验证报告](docs/reproduction/paper-alignment-validation-2026-12-08.md)。
 
 文本先验另有可选 `--prior-mode centered` 实验：去除五个类别向量的共同成分，再统一到原平均范数，保留冻结的原始向量与 `H + Q`。默认仍为 `raw`；检查点保存处理模式。它不会自动更改 Adam、学习率或权重衰减。结果见 [先验预处理对照](docs/reproduction/prior-centering-experiment-2026-12-08.md)。

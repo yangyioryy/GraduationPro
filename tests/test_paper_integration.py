@@ -60,7 +60,7 @@ def test_extreme_logits_have_finite_loss_and_gradients(gamma_pos, gamma_neg, tar
 
 def test_preset_explicit_override_and_paper_default():
     args = build_parser().parse_args(["--preset", "paper", "--batch-size", "2", "--base-dim=8", "--epochs", "1"])
-    assert (args.model, args.loss, args.optimizer, args.scheduler) == ("paper", "paper", "adam", "none")
+    assert (args.model, args.loss, args.optimizer, args.scheduler) == ("paper", "paper", "adam", "warmup_cosine")
     assert (args.batch_size, args.base_dim, args.epochs, args.weight_decay) == (2, 8, 1, .1)
     assert build_parser().parse_args(["--model", "paper"]).loss == "paper"
     assert build_parser().parse_args([]).loss == "bce"

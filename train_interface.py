@@ -19,6 +19,7 @@ from utils.paper_loss import build_loss, prediction_logits
 from dataloader import load_ptbxl_metadata, TRAIN_FOLDS
 from options import build_parser
 from utils.metrics import compute_multilabel_metrics
+from utils.schedulers import scheduler_config as resolve_scheduler_config, build_scheduler
 
 
 def resolve_device(name: str) -> torch.device:
@@ -175,6 +176,7 @@ def _run_train_epoch(
                 "total_batches": total_batches,
                 "batch_loss": batch_loss,
                 "train_loss_running": average_loss,
+                "learning_rate": optimizer.param_groups[0]["lr"],
                 "batch_seconds": batch_seconds,
                 "elapsed_seconds": epoch_elapsed,
                 "batches_per_second": speed,
@@ -309,6 +311,8 @@ def restore_resume_options(args, checkpoint):
         values.update(optimizer="adamw", learning_rate=group["lr"], weight_decay=group["weight_decay"])
     sched = checkpoint.get("scheduler_config") or saved.get("scheduler_config")
     values["scheduler"] = sched["name"] if sched else ("step" if checkpoint.get("scheduler") is not None else "none")
+    if sched and sched["name"] == "warmup_cosine":
+        values.update({key: sched[key] for key in ("schedule_epochs", "warmup_epochs", "warmup_start_factor", "min_lr")})
     values["selection_metric"] = checkpoint.get("selection_metric", "macro_ap")
     for key, value in values.items():
         if key in args._explicit and getattr(args, key) != value:
@@ -334,6 +338,7 @@ def main(argv=None) -> int:
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False) if args.checkpoint else None
     if checkpoint is not None:
         restore_resume_options(args, checkpoint)
+    scheduler_config = resolve_scheduler_config(args, checkpoint)
     seed_everything(args.seed)
     device = resolve_device(args.device)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -361,13 +366,7 @@ def main(argv=None) -> int:
     optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay)
     optimizer_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[args.optimizer]
     optimizer = optimizer_cls(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
-    scheduler_config = checkpoint.get("scheduler_config") if checkpoint else None
-    if scheduler_config is None:
-        scheduler_config = dict(name=args.scheduler, step_size=max(args.epochs // 2, 1), gamma=.1)
-        if checkpoint and checkpoint.get("scheduler"):
-            scheduler_config.update(step_size=checkpoint["scheduler"]["step_size"], gamma=checkpoint["scheduler"]["gamma"])
-    scheduler = (torch.optim.lr_scheduler.StepLR(optimizer, step_size=scheduler_config["step_size"], gamma=scheduler_config["gamma"])
-                 if args.scheduler == "step" else None)
+    scheduler = build_scheduler(optimizer, scheduler_config)
     start_epoch = 1
     best_metric = float("-inf")
     resume_progress = None
@@ -429,6 +428,7 @@ def main(argv=None) -> int:
     try:
         for epoch in range(start_epoch, args.epochs + 1):
             started = time.perf_counter()
+            epoch_learning_rate = optimizer.param_groups[0]["lr"]
             if resume_progress is not None and epoch == start_epoch:
                 current_progress = dict(resume_progress)
                 current_progress["epoch"] = epoch
@@ -527,7 +527,8 @@ def main(argv=None) -> int:
                 "loss_config": loss_config,
                 "probability_logits": "calibrated" if args.loss == "paper" else "raw",
                 "seconds": time.perf_counter() - started,
-                "learning_rate": optimizer.param_groups[0]["lr"],
+                "learning_rate": epoch_learning_rate,
+                "next_learning_rate": optimizer.param_groups[0]["lr"],
                 "device": str(device),
             }
             _append_jsonl(log_path, result)
@@ -535,7 +536,8 @@ def main(argv=None) -> int:
                 f"epoch {epoch}/{args.epochs}: train_loss={train_loss:.5f} "
                 f"valid_loss={valid_loss:.5f} macro_AP={val_ap} "
                 f"macro_AUC={metrics['macro_roc_auc']} "
-                f"macro_F1={metrics['macro_f1']} device={device}",
+                f"macro_F1={metrics['macro_f1']} lr={epoch_learning_rate:.8g} "
+                f"next_lr={optimizer.param_groups[0]['lr']:.8g} device={device}",
                 flush=True,
             )
             if stop_state["requested"]:

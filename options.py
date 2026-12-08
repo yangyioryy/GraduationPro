@@ -26,7 +26,7 @@ class ResolvedParser(argparse.ArgumentParser):
         explicit = {token.split("=")[0][2:].replace("-", "_") for token in tokens if token.startswith("--")}
         result._explicit = explicit
         if result.preset == "paper":
-            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=.1, batch_size=64, epochs=100, scheduler="none", selection_metric="macro_auc")
+            defaults = dict(model="paper", loss="paper", samples=5000, base_dim=64, fusion_dim=128, attention_heads=8, fusion_stride=1, label_smoothing=.1, optimizer="adam", learning_rate=.001, weight_decay=.1, batch_size=64, epochs=100, scheduler="warmup_cosine", schedule_epochs=100, selection_metric="macro_auc")
             for key, value in defaults.items():
                 if key not in explicit:
                     setattr(result, key, value)
@@ -57,7 +57,12 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
                         help="DCI temporal K/V stride; >1 is a computational approximation")
     parser.add_argument("--fusion-stride", type=int, default=1)
     parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
-    parser.add_argument("--scheduler", choices=["step", "none"], default="step")
+    parser.add_argument("--scheduler", choices=["step", "none", "warmup_cosine"], default="step")
+    parser.add_argument("--schedule-epochs", type=int, default=None,
+                        help="Fixed scheduler horizon, independent of this run's stopping epoch")
+    parser.add_argument("--warmup-epochs", type=int, default=3)
+    parser.add_argument("--warmup-start-factor", type=float, default=.01)
+    parser.add_argument("--min-lr", type=float, default=1e-6)
     parser.add_argument("--selection-metric", choices=["macro_ap", "macro_auc"], default="macro_ap")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "runs" / "mssnet")
