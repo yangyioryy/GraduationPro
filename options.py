@@ -58,6 +58,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--kv-stride", type=int, default=1,
                         help="DCI temporal K/V stride; >1 is a computational approximation")
     parser.add_argument("--fusion-stride", type=int, default=1)
+    parser.add_argument("--fusion-gate-norm", choices=["none", "layernorm"], default="layernorm",
+                        help="Parameter-free normalization of each pooled fusion gate descriptor")
     parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
     parser.add_argument("--scheduler", choices=["step", "none", "warmup_cosine"], default="step")
     parser.add_argument("--schedule-epochs", type=int, default=None,

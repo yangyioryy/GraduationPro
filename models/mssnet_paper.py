@@ -100,11 +100,14 @@ class DualCrossScaleInteraction(nn.Module):
 
 
 class GatedScaleFusion(nn.Module):
-    def __init__(self, dims, out_dim=128, fusion_stride=1):
+    def __init__(self, dims, out_dim=128, fusion_stride=1, fusion_gate_norm="layernorm"):
         super().__init__()
         if len(dims) != 3:
             raise ValueError("fusion requires exactly three scales")
         _positive("fusion_stride", fusion_stride)
+        if fusion_gate_norm not in ("none", "layernorm"):
+            raise ValueError("fusion_gate_norm must be none or layernorm")
+        self.fusion_gate_norm = fusion_gate_norm
         self.fusion_stride = fusion_stride
         self.projections = nn.ModuleList(nn.Conv2d(dim, out_dim, 1) for dim in dims)
         self.gate = nn.Sequential(nn.Linear(3 * out_dim, out_dim), nn.GELU(), nn.Linear(out_dim, 3))
@@ -121,7 +124,12 @@ class GatedScaleFusion(nn.Module):
             if self.fusion_stride > 1:
                 h = F.avg_pool2d(h, (1, self.fusion_stride), ceil_mode=True)
             aligned.append(h)
-        weights = self.gate(torch.cat(aligned, dim=1).mean(dim=(2, 3))).softmax(dim=1)
+        descriptor = torch.cat(aligned, dim=1).mean(dim=(2, 3))
+        if self.fusion_gate_norm == "layernorm":
+            # Normalize gate descriptors only; preserve projected branch values.
+            descriptor = torch.cat([F.layer_norm(h, h.shape[-1:])
+                                    for h in descriptor.chunk(3, dim=-1)], dim=-1)
+        weights = self.gate(descriptor).softmax(dim=1)
         fused = sum(h * weights[:, i, None, None, None] for i, h in enumerate(aligned))
         return (fused, weights) if return_weights else fused
 
@@ -173,7 +181,7 @@ class MSSNetPaper(nn.Module):
     """Raw-logit network with explicit frozen class anchors, independent of file I/O."""
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
                  num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2,
-                 prior_mode="raw"):
+                 prior_mode="raw", fusion_gate_norm="layernorm"):
         super().__init__()
         if type(revision) is not int or revision not in (1, 2):
             raise ValueError("paper revision must be 1 or 2")
@@ -197,7 +205,7 @@ class MSSNetPaper(nn.Module):
         self.agsi = AdaptiveGatedSpectralInjection(4 * base_dim)
         self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout,
                                              normalize_output=revision >= 2)
-        self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride)
+        self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride, fusion_gate_norm)
 
     def forward_features(self, x):
         if x.ndim == 3:

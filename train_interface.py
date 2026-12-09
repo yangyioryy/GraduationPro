@@ -280,24 +280,56 @@ def _run_train_epoch(
 
 
 @torch.no_grad()
-def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None):
+def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None,
+                    fusion_stats=None):
     model.eval()
     losses, targets_all, probs_all = [], [], []
-    for inputs, targets, _ in _batches(loader, max_batches):
-        if stop_requested is not None and stop_requested():
-            raise TrainingInterrupted("Stop requested during validation")
-        inputs, targets = inputs.to(device), targets.to(device)
-        logits = model(inputs)
-        losses.append(float(criterion(logits, targets).cpu()))
-        targets_all.append(targets.cpu().numpy())
-        probs_all.append(torch.sigmoid(prediction_logits(logits, criterion)).cpu().numpy())
-    if not losses:
-        raise RuntimeError("Validation loader produced no batches; check fold and smoke limits")
-    return (
-        float(np.mean(losses)),
-        np.concatenate(targets_all),
-        np.concatenate(probs_all),
-    )
+    gate = getattr(getattr(model, "fusion", None), "gate", None)
+    totals = {}
+    record_count = 0
+    if fusion_stats is not None:
+        fusion_stats.clear()
+
+    def collect_gate(module, inputs, scores):
+        nonlocal record_count
+        weights = scores.detach().softmax(dim=-1)
+        record_count += weights.shape[0]
+        batch = {"sum": weights.sum(dim=0), "min": weights.amin(dim=0),
+                 "max": weights.amax(dim=0),
+                 "near_single": (weights.amax(dim=1) >= .999).sum()}
+        if not totals:
+            totals.update(batch)
+        else:
+            totals["sum"].add_(batch["sum"])
+            totals["min"] = torch.minimum(totals["min"], batch["min"])
+            totals["max"] = torch.maximum(totals["max"], batch["max"])
+            totals["near_single"].add_(batch["near_single"])
+
+    hook = gate.register_forward_hook(collect_gate) if fusion_stats is not None and gate is not None else None
+    try:
+        for inputs, targets, _ in _batches(loader, max_batches):
+            if stop_requested is not None and stop_requested():
+                raise TrainingInterrupted("Stop requested during validation")
+            inputs, targets = inputs.to(device), targets.to(device)
+            logits = model(inputs)
+            losses.append(float(criterion(logits, targets).cpu()))
+            targets_all.append(targets.cpu().numpy())
+            probs_all.append(torch.sigmoid(prediction_logits(logits, criterion)).cpu().numpy())
+        if not losses:
+            raise RuntimeError("Validation loader produced no batches; check fold and smoke limits")
+        if record_count:
+            # One device-to-host transfer after validation; no hook synchronizations.
+            packed = torch.cat((totals["sum"] / record_count, totals["min"], totals["max"],
+                                (totals["near_single"] / record_count).reshape(1))).cpu().tolist()
+            width = totals["sum"].numel()
+            fusion_stats.update(record_count=record_count, mean=packed[:width],
+                                min=packed[width:2 * width], max=packed[2 * width:3 * width],
+                                near_single_branch_fraction=packed[-1],
+                                near_single_branch_threshold=.999)
+        return float(np.mean(losses)), np.concatenate(targets_all), np.concatenate(probs_all)
+    finally:
+        if hook is not None:
+            hook.remove()
 
 
 def _save_checkpoint(
@@ -347,7 +379,8 @@ def architecture_config(args):
     if args.model == "paper":
         config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
                       kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0,
-                      revision=args.paper_revision, prior_mode=args.prior_mode)
+                      revision=args.paper_revision, prior_mode=args.prior_mode,
+                      fusion_gate_norm=args.fusion_gate_norm)
     return config
 
 
@@ -546,12 +579,14 @@ def main(argv=None) -> int:
                 checkpoint_callback=save_last,
                 stop_requested=lambda: stop_state["requested"],
             )
+            validation_fusion_gate = {}
             valid_loss, targets, probabilities = _run_validation(
                 model,
                 valid_loader,
                 criterion,
                 device,
                 args.max_valid_batches,
+                fusion_stats=validation_fusion_gate,
                 stop_requested=lambda: stop_state["requested"],
             )
             metrics = compute_multilabel_metrics(targets, probabilities)
@@ -594,6 +629,7 @@ def main(argv=None) -> int:
                 "train_loss": train_loss,
                 "valid_loss": valid_loss,
                 "validation_metrics": metrics,
+                "validation_fusion_gate": validation_fusion_gate,
                 "loss_config": loss_config,
                 "probability_logits": "calibrated" if args.loss == "paper" else "raw",
                 "seconds": time.perf_counter() - started,
@@ -602,12 +638,14 @@ def main(argv=None) -> int:
                 "device": str(device),
             }
             _append_jsonl(log_path, result)
+            gate_message = (" fusion_gate=[" + ",".join(f"{w:.4f}" for w in validation_fusion_gate["mean"]) + "]"
+                            if validation_fusion_gate else "")
             print(
                 f"epoch {epoch}/{args.epochs}: train_loss={train_loss:.5f} "
                 f"valid_loss={valid_loss:.5f} macro_AP={val_ap} "
                 f"macro_AUC={metrics['macro_roc_auc']} "
                 f"macro_F1={metrics['macro_f1']} lr={epoch_learning_rate:.8g} "
-                f"next_lr={optimizer.param_groups[0]['lr']:.8g} device={device}",
+                f"next_lr={optimizer.param_groups[0]['lr']:.8g} device={device}{gate_message}",
                 flush=True,
             )
             if stop_state["requested"]:

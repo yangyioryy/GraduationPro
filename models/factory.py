@@ -2,7 +2,7 @@
 from .MSS_net import MSS_net
 from utils.clinical_prior import validate_clinical_prior
 
-PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw")
+PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw", fusion_gate_norm="layernorm")
 
 
 def _paper_config(config):
@@ -13,6 +13,8 @@ def _paper_config(config):
         raise ValueError("paper revision must be 1 or 2")
     if config.get("prior_mode", "raw") not in ("raw", "centered"):
         raise ValueError("prior_mode must be raw or centered")
+    if config.get("fusion_gate_norm", "layernorm") not in ("none", "layernorm"):
+        raise ValueError("fusion_gate_norm must be none or layernorm")
     return {**PAPER_DEFAULTS, "kv_stride": 8 if revision == 1 else 1, **config}
 
 def build_model(model_name, *, labels, model_config, prior_payload=None):
@@ -54,6 +56,8 @@ def checkpoint_architecture(checkpoint):
         # Pre-revision checkpoints used the original unnormalized forward path.
         config.setdefault("revision", 1)
         config.setdefault("prior_mode", "raw")
+        # Every checkpoint predating this field used unnormalized descriptors.
+        config.setdefault("fusion_gate_norm", "none")
         if set(config) != set(PAPER_DEFAULTS):
             raise ValueError("Paper checkpoint requires complete architecture settings")
         config = _paper_config(config)
