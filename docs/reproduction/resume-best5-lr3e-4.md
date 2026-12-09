@@ -1,6 +1,6 @@
 # 从第5轮best以3e-4基础学习率分支续训
 
-先同步 `scripts/fork_learning_rate.py`。如尚未同步数值稳定更新，还需同步 `options.py`、`train_interface.py`、`utils/attention.py`。以下在Linux服务器项目根目录、mssnet环境执行。
+先同步 `scripts/fork_learning_rate.py`、`options.py`、`train_interface.py`。2026-12-09 已移除强制 math 后端及 `--attention-backend` 参数；旧检查点中的后端字段会被忽略。以下在Linux服务器项目根目录、mssnet环境执行。
 
 原续训入口会拒绝直接更改检查点的学习率，因此先创建独立分支，保留模型权重、Adam矩、随机数和第5轮进度，并一致重建调度器的学习率状态。原best.pt不变。
 
@@ -19,7 +19,6 @@ python scripts/fork_learning_rate.py \
 ```bash
 python -u train_interface.py \
   --checkpoint runs/paper-best5-lr3e-4/start.pt \
-  --attention-backend math \
   --device cuda \
   --epochs 100 \
   --log-every-steps 20 \
@@ -28,14 +27,13 @@ python -u train_interface.py \
   2>&1 | tee train-best5-lr3e-4.log
 ```
 
-这是从第6轮续至总共100轮，而非再训100轮。不重新warmup。基础学习率为0.0003，保持原100轮余弦的位置，第6轮实际约0.000299686，第100轮结束后下一步为0.000001。weight_decay仍为0，batch仍为8，其他模型与损失设置从检查点恢复。数学注意力是数值稳定执行选项，不保证长期泛化效果。
+这是从第6轮续至总共100轮，而非再训100轮。不重新warmup。基础学习率为0.0003，保持原100轮余弦的位置，第6轮实际约0.000299686，第100轮结束后下一步为0.000001。weight_decay仍为0，batch仍为8，其他模型与损失设置从检查点恢复。注意力交由 PyTorch 自动选择实现；遇到非有限 loss 或梯度会停止训练。
 
 以后中断恢复，使用新目录的last.pt，不要再次运行分支脚本或反复使用start.pt：
 
 ```bash
 python -u train_interface.py \
   --checkpoint runs/paper-best5-lr3e-4/last.pt \
-  --attention-backend math \
   --device cuda \
   --epochs 100 \
   --log-every-steps 20 \

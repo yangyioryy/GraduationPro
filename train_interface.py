@@ -18,7 +18,6 @@ from utils.clinical_prior import load_clinical_prior
 from utils.paper_loss import build_loss, prediction_logits
 from dataloader import load_ptbxl_metadata, TRAIN_FOLDS
 from options import build_parser
-from utils.attention import attention_context
 from utils.metrics import compute_multilabel_metrics
 from utils.schedulers import scheduler_config as resolve_scheduler_config, build_scheduler
 
@@ -86,7 +85,6 @@ def _save_numerical_failure(output_dir, error, model, optimizer, scheduler,
     torch.save(payload, temporary)
     temporary.replace(path)
     metadata = {**error.diagnostics, "runtime": runtime,
-                "attention_backend": config["attention_backend"],
                 "checkpoint": str(path), "input_shape": list(error.inputs.shape),
                 "target_shape": list(error.targets.shape)}
     (output_dir / "failure.json").write_text(
@@ -139,7 +137,6 @@ def _run_train_epoch(
     log_path=None,
     checkpoint_callback=None,
     stop_requested=None,
-    attention_backend="auto",
 ):
     model.train()
     total_batches = min(len(loader), max_batches) if max_batches is not None else len(loader)
@@ -183,14 +180,13 @@ def _run_train_epoch(
         inputs, targets, record_ids = batch
         inputs, targets = inputs.to(device), targets.to(device)
         optimizer.zero_grad(set_to_none=True)
-        with attention_context(attention_backend):
-            logits = model(inputs)
-            loss = criterion(logits, targets)
-            if not torch.isfinite(loss):
-                raise TrainingNumericalError(stage="loss", epoch=epoch, batch=batch_index + 1,
-                    inputs=inputs, targets=targets, record_ids=record_ids, loss=loss)
-            batch_loss = float(loss.detach().cpu())
-            loss.backward()
+        logits = model(inputs)
+        loss = criterion(logits, targets)
+        if not torch.isfinite(loss):
+            raise TrainingNumericalError(stage="loss", epoch=epoch, batch=batch_index + 1,
+                inputs=inputs, targets=targets, record_ids=record_ids, loss=loss)
+        batch_loss = float(loss.detach().cpu())
+        loss.backward()
         bad_gradients = []
         for name, parameter in model.named_parameters():
             gradient = parameter.grad
@@ -232,7 +228,6 @@ def _run_train_epoch(
             eta_seconds = remaining * seconds_per_batch
             record = {
                 "event": "batch",
-                "attention_backend": attention_backend,
                 "epoch": epoch,
                 "total_epochs": total_epochs,
                 "batch": step,
@@ -273,16 +268,14 @@ def _run_train_epoch(
 
 
 @torch.no_grad()
-def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None,
-                    *, attention_backend="auto"):
+def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None):
     model.eval()
     losses, targets_all, probs_all = [], [], []
     for inputs, targets, _ in _batches(loader, max_batches):
         if stop_requested is not None and stop_requested():
             raise TrainingInterrupted("Stop requested during validation")
         inputs, targets = inputs.to(device), targets.to(device)
-        with attention_context(attention_backend):
-            logits = model(inputs)
+        logits = model(inputs)
         losses.append(float(criterion(logits, targets).cpu()))
         targets_all.append(targets.cpu().numpy())
         probs_all.append(torch.sigmoid(prediction_logits(logits, criterion)).cpu().numpy())
@@ -360,10 +353,6 @@ def restore_resume_options(args, checkpoint):
     if "preset" in args._explicit and args.preset != name:
         raise ValueError("Explicit --preset contradicts checkpoint architecture")
     saved = checkpoint.get("config", {})
-    if "attention_backend" not in args._explicit:
-        args.attention_backend = saved.get("attention_backend", "math" if name == "paper" else "auto")
-    if args.attention_backend not in ("auto", "math"):
-        raise ValueError("Unknown saved attention backend")
     values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"))
     names = {"num_heads": "attention_heads", "revision": "paper_revision"}
     values.update({names.get(k, k): v for k, v in architecture.items() if k != "dropout"})
@@ -464,7 +453,6 @@ def main(argv=None) -> int:
         "model_name": args.model, "model_config": model_config, "loss_config": loss_config,
         "optimizer_config": optimizer_config, "scheduler_config": scheduler_config,
         "selection_metric": args.selection_metric,
-        "attention_backend": args.attention_backend,
         "data_root": str(args.data_root.resolve()),
         "samples": args.samples,
         "base_dim": args.base_dim,
@@ -545,7 +533,6 @@ def main(argv=None) -> int:
                 log_path=log_path,
                 checkpoint_callback=save_last,
                 stop_requested=lambda: stop_state["requested"],
-                attention_backend=args.attention_backend,
             )
             valid_loss, targets, probabilities = _run_validation(
                 model,
@@ -554,7 +541,6 @@ def main(argv=None) -> int:
                 device,
                 args.max_valid_batches,
                 stop_requested=lambda: stop_state["requested"],
-                attention_backend=args.attention_backend,
             )
             metrics = compute_multilabel_metrics(targets, probabilities)
             val_ap = metrics["macro_average_precision"]
@@ -592,7 +578,6 @@ def main(argv=None) -> int:
 
             result = {
                 "event": "epoch",
-                "attention_backend": args.attention_backend,
                 "epoch": epoch,
                 "train_loss": train_loss,
                 "valid_loss": valid_loss,

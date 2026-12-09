@@ -1,3 +1,4 @@
+import copy
 import json
 from unittest.mock import Mock
 
@@ -9,80 +10,82 @@ from torch.nn import functional as F
 from models.factory import PAPER_DEFAULTS
 from options import build_parser
 from train_interface import (TrainingNumericalError, _run_train_epoch,
-                             _save_numerical_failure, restore_resume_options)
-from utils.attention import attention_context
+                             _run_validation, _save_numerical_failure, restore_resume_options)
 
 
-def test_backend_defaults_and_resume_override():
-    assert build_parser().parse_args([]).attention_backend == 'auto'
-    assert build_parser().parse_args(['--preset', 'paper']).attention_backend == 'math'
-    assert build_parser().parse_args(['--model', 'paper']).attention_backend == 'math'
-    assert build_parser().parse_args(['--model', 'paper', '--attention-backend', 'auto']).attention_backend == 'auto'
-    assert build_parser().parse_args(['--preset', 'paper', '--attention-backend', 'auto']).attention_backend == 'auto'
-    for name, expected in [('legacy', 'auto'), ('paper', 'math')]:
-        checkpoint = dict(model_name=name, model_config=dict(PAPER_DEFAULTS) if name == 'paper' else {'base_dim': 8}, config={})
-        if name == 'paper':
-            checkpoint['model'] = {'dci.output_norm.weight': torch.ones(1)}
-        args = build_parser().parse_args([])
-        restore_resume_options(args, checkpoint)
-        assert args.attention_backend == expected
-        checkpoint['config']['attention_backend'] = 'auto'
-        restore_resume_options(args, checkpoint)
-        assert args.attention_backend == 'auto'
-        args = build_parser().parse_args(['--attention-backend', 'math'])
-        restore_resume_options(args, checkpoint)
-        assert args.attention_backend == 'math'
+@pytest.mark.parametrize('tokens', [[], ['--preset', 'paper'], ['--model', 'paper']])
+def test_backend_option_removed(tokens):
+    assert not hasattr(build_parser().parse_args(tokens), 'attention_backend')
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(tokens + ['--attention-backend', 'math'])
 
 
-def test_math_context_restores_even_on_error():
-    original = (torch.backends.cuda.flash_sdp_enabled(),
-                torch.backends.cuda.mem_efficient_sdp_enabled(),
-                torch.backends.cuda.math_sdp_enabled())
-    with pytest.raises(RuntimeError, match='test'):
-        with attention_context('math'):
-            assert not torch.backends.cuda.flash_sdp_enabled()
-            assert not torch.backends.cuda.mem_efficient_sdp_enabled()
-            assert torch.backends.cuda.math_sdp_enabled()
-            raise RuntimeError('test')
-    assert original == (torch.backends.cuda.flash_sdp_enabled(),
-                        torch.backends.cuda.mem_efficient_sdp_enabled(),
-                        torch.backends.cuda.math_sdp_enabled())
+@pytest.mark.parametrize('backend', [None, 'math', 'auto', 'obsolete-runtime-policy'])
+@pytest.mark.parametrize('name', ['legacy', 'paper'])
+def test_resume_ignores_old_backend_metadata(backend, name):
+    architecture = dict(PAPER_DEFAULTS) if name == 'paper' else {'base_dim': 8}
+    checkpoint = dict(model_name=name, model_config=architecture, config={},
+                      optimizer_config={'name': 'adam', 'lr': .002, 'weight_decay': .01})
+    if name == 'paper':
+        checkpoint['model'] = {'dci.output_norm.weight': torch.ones(1)}
+    if backend is not None:
+        checkpoint['config']['attention_backend'] = backend
+    args = build_parser().parse_args([])
+    restore_resume_options(args, checkpoint)
+    assert not hasattr(args, 'attention_backend')
+    assert args.model == name
+    assert args.base_dim == architecture['base_dim']
+    assert (args.optimizer, args.learning_rate, args.weight_decay) == ('adam', .002, .01)
+    if name == 'paper':
+        assert args.paper_revision == architecture['revision']
+        assert args.kv_stride == architecture['kv_stride']
 
 
-def test_extreme_scores_math_agrees_with_double_reference():
-    # Large common scores with an exactly representable tied maximum. No
-    # assertion about auto's failure: fused behavior varies by device/version.
-    q0 = torch.tensor([[[[20000., 20000.]]]])
-    k0 = torch.tensor([[[[20000., 20000.], [20000., 20000.], [-20000., -20000.]]]])
-    v0 = torch.tensor([[[[1., 3.], [2., -1.], [7., 4.]]]])
-    results = []
-    for dtype in (torch.float32, torch.float64):
-        q, k, v = [x.detach().to(dtype).clone().requires_grad_() for x in (q0, k0, v0)]
-        with attention_context('math'):
-            output = F.scaled_dot_product_attention(q, k, v)
-            output.sum().backward()
-        assert all(torch.isfinite(x.grad).all() for x in (q, k, v))
-        results.append((output, q.grad, k.grad, v.grad))
-    for actual, expected in zip(*results):
-        torch.testing.assert_close(actual.double(), expected, rtol=2e-6, atol=.002)
+@pytest.mark.parametrize('phase', ['train', 'validation'])
+def test_attention_respects_external_pytorch_policy(phase):
+    class AttentionModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.ones(()))
+
+        def forward(self, inputs):
+            # With every SDPA backend disabled, a plain attention call must fail.
+            # Any local math override would incorrectly make this call succeed.
+            return F.scaled_dot_product_attention(inputs, inputs, inputs) * self.scale
+
+    model = AttentionModel()
+    inputs = torch.ones(1, 1, 2, 2)
+    loader = [(inputs, torch.zeros_like(inputs), torch.tensor([1]))]
+    from torch.nn.attention import sdpa_kernel
+    with sdpa_kernel([]), pytest.raises(RuntimeError, match='No viable backend'):
+        if phase == 'train':
+            _run_train_epoch(model, loader, torch.optim.Adam(model.parameters()), nn.MSELoss(), 'cpu')
+        else:
+            _run_validation(model, loader, nn.MSELoss(), 'cpu')
 
 
 @pytest.mark.parametrize('stage', ['loss', 'backward'])
-def test_nonfinite_aborts_before_update_and_saves_evidence(tmp_path, stage):
+@pytest.mark.parametrize('bad_value', [float('nan'), float('inf')])
+@pytest.mark.parametrize('populated_optimizer', [False, True])
+def test_nonfinite_aborts_before_update_and_saves_evidence(tmp_path, stage, bad_value, populated_optimizer):
     model = nn.Linear(2, 1)
     optimizer = torch.optim.Adam(model.parameters())
+    if populated_optimizer:
+        nn.MSELoss()(model(torch.ones(1, 2)), torch.ones(1, 1)).backward()
+        optimizer.step()
+    optimizer_before = copy.deepcopy(optimizer.state_dict())
     optimizer.step = Mock(wraps=optimizer.step)
     initial = {k: v.clone() for k, v in model.state_dict().items()}
     inputs, targets, ids = torch.ones(1, 2), torch.ones(1, 1), torch.tensor([411])
     if stage == 'backward':
-        model.weight.register_hook(lambda grad: torch.full_like(grad, float('nan')))
+        model.weight.register_hook(lambda grad: torch.full_like(grad, bad_value))
         criterion = nn.MSELoss()
     else:
-        criterion = lambda logits, target: logits.sum() * float('nan')
+        criterion = lambda logits, target: logits.sum() * 0 + bad_value
     progress = dict(epoch=3, epoch_complete=False, next_batch=0, loss_sum=0., loss_count=0)
     with pytest.raises(TrainingNumericalError) as caught:
         _run_train_epoch(model, [(inputs, targets, ids)], optimizer, criterion, 'cpu',
-                         epoch=3, progress_state=progress, attention_backend='math')
+                         epoch=3, progress_state=progress)
     error = caught.value
     assert error.diagnostics['stage'] == stage
     assert error.diagnostics['record_ids'] == [411]
@@ -90,23 +93,31 @@ def test_nonfinite_aborts_before_update_and_saves_evidence(tmp_path, stage):
     if stage == 'backward':
         assert error.diagnostics['bad_gradient_names'] == ['weight']
     optimizer.step.assert_not_called()
-    assert optimizer.state_dict()['state'] == {}
+    optimizer_after = optimizer.state_dict()
+    assert optimizer_after['param_groups'] == optimizer_before['param_groups']
+    assert optimizer_after['state'].keys() == optimizer_before['state'].keys()
+    for parameter_id, state in optimizer_before['state'].items():
+        for key, value in state.items():
+            torch.testing.assert_close(optimizer_after['state'][parameter_id][key], value, rtol=0, atol=0)
     assert progress['next_batch'] == 0
     for name, parameter in model.state_dict().items():
         torch.testing.assert_close(parameter, initial[name], rtol=0, atol=0)
     (tmp_path / 'last.pt').write_bytes(b'known-good')
     (tmp_path / 'best.pt').write_bytes(b'best-good')
     path = _save_numerical_failure(tmp_path, error, model, optimizer, None, .5,
-                                   {'attention_backend': 'math'}, progress)
+                                   {}, progress)
     payload = torch.load(path, weights_only=False)
     assert payload['failure']['stage'] == stage
     assert payload['failure']['runtime']['torch_version'] == str(torch.__version__)
     if stage == 'backward':
-        assert torch.isnan(payload['failure']['gradients']['weight']).all()
+        assert not torch.isfinite(payload['failure']['gradients']['weight']).any()
     torch.testing.assert_close(payload['failure']['inputs'], inputs)
     torch.testing.assert_close(payload['failure']['targets'], targets)
     assert payload['training_progress']['next_batch'] == 0
     assert 'rng_state' in payload
-    assert json.loads((tmp_path / 'failure.json').read_text())['stage'] == stage
+    metadata = json.loads((tmp_path / 'failure.json').read_text())
+    assert metadata['stage'] == stage
+    assert 'attention_backend' not in metadata
+    assert 'attention_backend' not in payload['config']
     assert (tmp_path / 'last.pt').read_bytes() == b'known-good'
     assert (tmp_path / 'best.pt').read_bytes() == b'best-good'
