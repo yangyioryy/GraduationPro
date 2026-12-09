@@ -121,6 +121,24 @@ def _append_jsonl(path: Path, result: dict) -> None:
         stream.flush()
 
 
+def _nonfinite_gradient_names(model):
+    """Check gradients on the model device, with one host decision when finite."""
+    names, checks = [], []
+    for name, parameter in model.named_parameters():
+        gradient = parameter.grad
+        if gradient is not None:
+            values = gradient.coalesce().values() if gradient.is_sparse else gradient
+            names.append(name)
+            checks.append(torch.isfinite(values).all())
+    if not checks:
+        return []
+    finite = torch.stack(checks)
+    if bool(finite.all()):
+        return []
+    # Transfer per-parameter flags only on failure, for the existing diagnostics.
+    return [name for name, is_finite in zip(names, finite.tolist()) if not is_finite]
+
+
 def _run_train_epoch(
     model,
     loader,
@@ -187,13 +205,7 @@ def _run_train_epoch(
                 inputs=inputs, targets=targets, record_ids=record_ids, loss=loss)
         batch_loss = float(loss.detach().cpu())
         loss.backward()
-        bad_gradients = []
-        for name, parameter in model.named_parameters():
-            gradient = parameter.grad
-            if gradient is not None:
-                values = gradient.coalesce().values() if gradient.is_sparse else gradient
-                if not torch.isfinite(values).all():
-                    bad_gradients.append(name)
+        bad_gradients = _nonfinite_gradient_names(model)
         if bad_gradients:
             raise TrainingNumericalError(stage="backward", epoch=epoch, batch=batch_index + 1,
                 inputs=inputs, targets=targets, record_ids=record_ids,

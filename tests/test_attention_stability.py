@@ -10,7 +10,41 @@ from torch.nn import functional as F
 from models.factory import PAPER_DEFAULTS
 from options import build_parser
 from train_interface import (TrainingNumericalError, _run_train_epoch,
-                             _run_validation, _save_numerical_failure, restore_resume_options)
+                             _run_validation, _save_numerical_failure,
+                             _nonfinite_gradient_names, restore_resume_options)
+
+
+@pytest.mark.parametrize('parameter_count', [1, 16])
+def test_finite_gradient_check_has_one_host_scalar_read(parameter_count):
+    model = nn.ParameterList([nn.Parameter(torch.ones(2)) for _ in range(parameter_count)])
+    for parameter in model:
+        parameter.grad = torch.ones_like(parameter)
+    before = [parameter.grad.clone() for parameter in model]
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        assert _nonfinite_gradient_names(model) == []
+    scalar_reads = sum(event.count for event in profile.key_averages()
+                       if event.key == 'aten::_local_scalar_dense')
+    assert scalar_reads == 1
+    for parameter, expected in zip(model, before):
+        torch.testing.assert_close(parameter.grad, expected, rtol=0, atol=0)
+
+
+def test_gradient_check_handles_missing_sparse_and_multiple_bad_gradients():
+    model = nn.Module()
+    model.dense = nn.Linear(2, 1)
+    model.sparse = nn.Embedding(4, 2, sparse=True)
+    assert _nonfinite_gradient_names(model) == []
+    model.dense.weight.grad = torch.full_like(model.dense.weight, float('nan'))
+    # Uncoalesced COO gradient includes duplicate indices, as embeddings can do.
+    model.sparse.weight.grad = torch.sparse_coo_tensor(
+        torch.tensor([[1, 1, 2]]),
+        torch.tensor([[1., 2.], [3., 4.], [float('inf'), 0.]]), (4, 2),
+        check_invariants=True)
+    assert _nonfinite_gradient_names(model) == ['dense.weight', 'sparse.weight']
+    model.dense.weight.grad = torch.ones_like(model.dense.weight)
+    model.sparse.weight.grad = torch.sparse_coo_tensor(
+        torch.tensor([[1, 1]]), torch.ones(2, 2), (4, 2), check_invariants=True)
+    assert _nonfinite_gradient_names(model) == []
 
 
 @pytest.mark.parametrize('tokens', [[], ['--preset', 'paper'], ['--model', 'paper']])
