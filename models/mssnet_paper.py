@@ -33,7 +33,7 @@ class GRN(nn.Module):
 
 
 class MorphologyBlock(nn.Module):
-    def __init__(self, dim, dropout=0.0):
+    def __init__(self, dim, dropout=0.0, backbone_dropout=0.0):
         super().__init__()
         self.depthwise = nn.Conv2d(dim, dim, (1, 31), padding=(0, 15), groups=dim)
         self.norm = nn.LayerNorm(dim, eps=1e-6)
@@ -41,11 +41,12 @@ class MorphologyBlock(nn.Module):
         self.grn = GRN(4 * dim)
         self.project = nn.Linear(4 * dim, dim)
         self.dropout = nn.Dropout(dropout)
+        self.backbone_dropout = nn.Dropout(backbone_dropout)
 
     def forward(self, x):
         h = self.norm(self.depthwise(x).permute(0, 2, 3, 1))
         h = self.project(self.grn(F.gelu(self.expand(h))))
-        return x + self.dropout(h.permute(0, 3, 1, 2))
+        return x + self.backbone_dropout(self.dropout(h.permute(0, 3, 1, 2)))
 
 
 class AdaptiveGatedSpectralInjection(nn.Module):
@@ -70,13 +71,16 @@ class AdaptiveGatedSpectralInjection(nn.Module):
 class DualCrossScaleInteraction(nn.Module):
     """Leadwise cross-attention followed by a token/channel adaptive residual."""
     def __init__(self, dim, num_heads=8, kv_stride=1, dropout=0.0, normalize_output=True,
-                 dci_input_norm="none"):
+                 dci_input_norm="none", dci_mode="full"):
         super().__init__()
         _heads(dim, num_heads)
         _positive("kv_stride", kv_stride)
         self.kv_stride = kv_stride
         if dci_input_norm not in ("none", "layernorm"):
             raise ValueError("dci_input_norm must be none or layernorm")
+        if dci_mode not in ("full", "bypass"):
+            raise ValueError("dci_mode must be full or bypass")
+        self.dci_mode = dci_mode
         self.dci_input_norm = dci_input_norm
         self.saliency = nn.Conv2d(2, 1, (1, 7), padding=(0, 3))
         self.attention = nn.MultiheadAttention(dim, num_heads, dropout=dropout, batch_first=True)
@@ -89,6 +93,14 @@ class DualCrossScaleInteraction(nn.Module):
                 F.layer_norm(t.permute(0, 2, 3, 1), (t.shape[1],)).permute(0, 3, 1, 2)
                 for t in (rhythm, morphology)
             )
+        if self.dci_mode == "bypass":
+            output = rhythm
+            if self.output_norm is not None:
+                output = self.output_norm(output.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
+            if return_diagnostics:
+                return output, {"dci_mode": "bypass", "attention_output": None,
+                                "alpha": None, "saliency": None}
+            return output
         mask = torch.sigmoid(self.saliency(torch.cat((morphology.mean(1, keepdim=True),
                                                        morphology.amax(1, keepdim=True)), dim=1)))
         context = morphology * mask
@@ -190,7 +202,8 @@ class MSSNetPaper(nn.Module):
     """Raw-logit network with explicit frozen class anchors, independent of file I/O."""
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
                  num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2,
-                 prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none"):
+                 prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none",
+                 backbone_dropout=0.0, dci_mode="full"):
         super().__init__()
         if type(revision) is not int or revision not in (1, 2):
             raise ValueError("paper revision must be 1 or 2")
@@ -203,18 +216,20 @@ class MSSNetPaper(nn.Module):
         _heads(fusion_dim, num_heads)
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0,1)")
+        if not 0 <= backbone_dropout < 1:
+            raise ValueError("backbone_dropout must be finite and in [0,1)")
         self.pgfa = PriorGuidedFeatureAggregation(prior_embeddings, fusion_dim, num_heads, dropout, prior_mode)
         if prior_embeddings.shape[0] != nOUT:
             raise ValueError("prior row count must equal nOUT")
         self.stem = nn.Conv2d(1, base_dim, (1, 15), stride=(1, 2), padding=(0, 7))
-        self.stages = nn.ModuleList(nn.Sequential(*(MorphologyBlock(d, dropout) for _ in range(2)))
+        self.stages = nn.ModuleList(nn.Sequential(*(MorphologyBlock(d, dropout, backbone_dropout) for _ in range(2)))
                                     for d in (base_dim, 2 * base_dim, 4 * base_dim))
         self.downsamples = nn.ModuleList(nn.Conv2d(d, 2 * d, (1, 3), stride=(1, 2), padding=(0, 1))
                                          for d in (base_dim, 2 * base_dim))
         self.agsi = AdaptiveGatedSpectralInjection(4 * base_dim)
         self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout,
                                              normalize_output=revision >= 2,
-                                             dci_input_norm=dci_input_norm)
+                                             dci_input_norm=dci_input_norm, dci_mode=dci_mode)
         self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride, fusion_gate_norm)
 
     def forward_features(self, x):
