@@ -1,31 +1,79 @@
-# EXP1220 ???????
+# EXP1220 服务器实验指南
 
-?????????????ResNet1D18+BCE?paper backbone dropout=0.2?paper DCI bypass??? PTB-XL ??? folds?1?8???9???10??????5000????seed 1234?batch 8?Adam 3e-4?wd 0???30??100? warmup/cosine ?????warmup 3??early stop patience 8/delta .001???? macro AUC ?? best.pt?????? `runs/paper-dci-ln-40ep` ? best15??????????????
+先完成 ResNet1D18+BCE 基线，再训练 backbone dropout=0.2，最后按资源运行 DCI bypass。三个实验均随机初始化。bypass 的 backbone dropout=0，与现有参考 `runs/paper-dci-ln-40ep` 比较，只改变 DCI 路径，不从 best15 热启动。
 
-## ?????
+## 环境和数据
 
-???????????????? Torch ? CUDA ??? `torch.cuda.is_available()` ????? PTB-XL ???? `DATA_ROOT`????? `OUTPUT_ROOT`?Python ?? `PYTHON`??? paper ????????????? JSON??? `PRIOR_PATH`????????????????????????????????????????
-
-?? CPU ? GPU ??????? smoke??????? `train_interface.py` ??? `--max-train-records 8 --max-valid-records 4 --max-train-batches 1 --max-valid-batches 1 --epochs 1`???????????????????
-
-## ??
-
-?????????????????? DCI ????? fresh ?????????????????
+以下服务器地址为占位示例，请替换路径；不要在脚本中保存凭据。
 
 ```bash
+rsync -av --exclude .git --exclude datasets --exclude runs ./ USER@HOST:/work/GraduationPro/
+rsync -av /local/ptbxl/ USER@HOST:/data/ptbxl/
+rsync -av runs/priors/ptbxl_clinicalbert.pt USER@HOST:/work/GraduationPro/runs/priors/
+cd /work/GraduationPro
+conda create -n mssnet python=3.11
+conda activate mssnet
+python -m pip install -r requirements.txt
+python -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+export DATA_ROOT=/data/ptbxl
+export PRIOR_PATH=/work/GraduationPro/runs/priors/ptbxl_clinicalbert.pt
+export OUTPUT_ROOT=/work/GraduationPro/runs/exp1220
+export PYTHON=python DEVICE=cuda NUM_WORKERS=4
+test -f "$DATA_ROOT/ptbxl_database.csv"
+test -f "$PRIOR_PATH"
+```
+
+依赖安装成功不代表 Torch 支持 CUDA；检查失败应按驱动安装兼容 CUDA 构建。默认强制 `cuda`，本地 CPU 验证可设置 `DEVICE=cpu`。真实先验须有正确标签和元数据；恢复只用 checkpoint 内嵌先验。
+
+## 小规模验证
+
+保留 5000 点，限制记录和批次，使用独立目录。以下 smoke 只验证软件执行，不代表模型效果。
+
+```bash
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 python train_interface.py \
+  --model resnet1d18 --loss bce --base-dim 8 --device cpu \
+  --data-root "$DATA_ROOT" --output-dir runs/smoke-1220-baseline \
+  --samples 5000 --batch-size 2 --epochs 1 --scheduler none \
+  --max-train-records 4 --max-valid-records 4 --max-train-batches 1 --max-valid-batches 1
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 python train_interface.py \
+  --checkpoint runs/smoke-1220-baseline/last.pt --epochs 2 --device cpu \
+  --data-root "$DATA_ROOT" --output-dir runs/smoke-1220-baseline \
+  --max-train-records 4 --max-valid-records 4 --max-train-batches 1 --max-valid-batches 1
+python inference.py --checkpoint runs/smoke-1220-baseline/best.pt \
+  --data-root "$DATA_ROOT" --device cpu --max-test-records 4 --max-test-batches 1 \
+  --output-prefix runs/smoke-1220-baseline/test
+```
+
+paper smoke 将首条模型参数换成 `--model paper --loss paper --base-dim 8 --fusion-dim 16 --attention-heads 2 --prior-path "$PRIOR_PATH" --prior-mode raw --fusion-gate-norm layernorm --dci-input-norm layernorm --backbone-dropout .2 --dci-mode full`，并使用不同输出目录；bypass 使用 `--backbone-dropout 0 --dci-mode bypass`。
+
+## 正式运行与恢复
+
+```bash
+bash scripts/run_experiments_1220.sh --dry-run dropout paper-dropout-02
+tmux new -s exp1220
 bash scripts/run_experiments_1220.sh baseline resnet18-bce
-bash scripts/run_experiments_1220.sh dropout paper-backbone-dropout-02
-bash scripts/run_experiments_1220.sh dci paper-dci-bypass
+bash scripts/run_experiments_1220.sh dropout paper-dropout-02
+# 完成两项优先实验后，再运行可选消融
+bash scripts/run_experiments_1220.sh no-dci paper-no-dci
 ```
 
-??? SSH ? `tmux` ???????? `train_log.jsonl`?`best.pt`?`last.pt` ????????????????????? last.pt?
+Ctrl+B 后按 D 分离会话；`tmux attach -t exp1220` 恢复。建议逐项训练避免争抢显存。5000 点完整注意力可能占用较多显存；若修改 batch 等条件，应记录变更并避免把它当作相同控制条件。
+
+启动器拒绝非空目录、普通文件、路径穿越及额外参数。dry-run 只打印命令。中断后必须用同一输出目录自己的 last.pt：
 
 ```bash
-bash scripts/run_experiments_1220.sh resume paper-backbone-dropout-02 runs/exp1220/paper-backbone-dropout-02/last.pt
+bash scripts/run_experiments_1220.sh --dry-run resume paper-dropout-02 "$OUTPUT_ROOT/paper-dropout-02/last.pt"
+bash scripts/run_experiments_1220.sh resume paper-dropout-02 "$OUTPUT_ROOT/paper-dropout-02/last.pt"
+tail -f "$OUTPUT_ROOT/paper-dropout-02/train_log.jsonl"
+ls -lh "$OUTPUT_ROOT/paper-dropout-02/"
+python inference.py --checkpoint "$OUTPUT_ROOT/paper-dropout-02/best.pt" \
+  --data-root "$DATA_ROOT" --device cuda --output-prefix "$OUTPUT_ROOT/paper-dropout-02/test"
 ```
 
-???? checkpoint ??????????????????????????? epochs ??? checkpoint ?? scheduler horizon?
+恢复保留架构、损失、优化器、调度、随机状态和早停状态，不注入 fresh 参数；已到最大轮数或已早停不会自动延长。
 
-## ????
+## 配置和解释边界
 
-?????? fold 9 ? macro AUC ?? best checkpoint?fold 10 ????????????????????????????????????? fold 10??????????????????????????????????? smoke ?????? smoke ??????????
+固定 folds 1–8/9/10、5000 点、seed1234、batch8、Adam3e-4、wd0、最多30轮、warmup/cosine 周期100轮、warmup3轮、早停 patience8/delta.001，按验证 macro AUC 保存 best。100轮是调度周期。paper 均用 raw prior、fusion LayerNorm、DCI input LayerNorm；只有 dropout 实验启用 backbone dropout=.2，注意力 dropout 保持0。历史全局 dropout 独立保留。
+
+检查 best.pt、last.pt、train_log.jsonl 和配置，记录代码提交、硬件、耗时和 smoke 限制。推理产生 CSV 概率与预测及 JSON 指标。仅用 fold9 选择模型；fold10 是最终评估，不据此选超参数或阈值。现有推理固定 fold10，没有验证集阈值校准功能。单次训练和少量 smoke 结果均不能证明稳定收益。
