@@ -1,4 +1,4 @@
-/datasets/
+﻿/datasets/
 /__pycache__/
 /runs/
 *.py[cod]
@@ -6,3 +6,5 @@ docs/*
 !docs/progress/
 !docs/progress/**
 !docs/项目模型结构与训练评估配置.md
+
+!docs/server-experiments-1220.md

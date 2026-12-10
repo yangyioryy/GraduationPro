@@ -378,9 +378,10 @@ def architecture_config(args):
     config = {"base_dim": args.base_dim}
     if args.model == "paper":
         config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
-                      kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0,
+                      kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=getattr(args, "dropout", 0.0),
                       revision=args.paper_revision, prior_mode=args.prior_mode,
-                      fusion_gate_norm=args.fusion_gate_norm, dci_input_norm=args.dci_input_norm)
+                      fusion_gate_norm=args.fusion_gate_norm, dci_input_norm=args.dci_input_norm,
+                      backbone_dropout=args.backbone_dropout, dci_mode=args.dci_mode)
     return config
 
 
@@ -401,7 +402,7 @@ def restore_resume_options(args, checkpoint):
     values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"),
                   exclude_norm_bias_from_weight_decay=False)
     names = {"num_heads": "attention_heads", "revision": "paper_revision"}
-    values.update({names.get(k, k): v for k, v in architecture.items() if k != "dropout"})
+    values.update({names.get(k, k): v for k, v in architecture.items()})
     for key in ("samples", "batch_size", "seed"):
         if key in saved:
             values[key] = saved[key]
@@ -427,6 +428,8 @@ def restore_resume_options(args, checkpoint):
         if key in args._explicit and getattr(args, key) != value:
             raise ValueError(f"Explicit --{key.replace('_', '-')} contradicts checkpoint ({value})")
         setattr(args, key, value)
+    if args.model != "paper" and (args.backbone_dropout != 0 or args.dci_mode != "full"):
+        raise ValueError("--backbone-dropout and --dci-mode require a paper checkpoint")
     if "prior_path" in args._explicit:
         raise ValueError("Resume uses its embedded prior; --prior-path is contradictory")
 
@@ -465,8 +468,6 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.epochs <= 0 or args.batch_size <= 0:
         raise SystemExit("--epochs and --batch-size must be positive")
-    if args.base_dim < 2 or args.base_dim % 2:
-        raise SystemExit("--base-dim must be an even integer (the model uses 8 attention heads)")
     if args.max_train_batches is not None and args.max_train_batches <= 0:
         raise SystemExit("--max-train-batches must be positive")
     if args.max_valid_batches is not None and args.max_valid_batches <= 0:
@@ -479,6 +480,8 @@ def main(argv=None) -> int:
         restore_resume_options(args, checkpoint)
     if args.exclude_norm_bias_from_weight_decay and args.optimizer != "adamw":
         raise ValueError("--exclude-norm-bias-from-weight-decay requires --optimizer adamw")
+    if args.base_dim <= 0 or (args.model == "legacy" and (args.base_dim < 2 or args.base_dim % 2)):
+        raise ValueError("Invalid --base-dim for the selected model")
     scheduler_config = resolve_scheduler_config(args, checkpoint)
     seed_everything(args.seed)
     device = resolve_device(args.device)
@@ -503,6 +506,7 @@ def main(argv=None) -> int:
             loss_config.update(class_frequencies=training_class_frequencies(args.data_root),
                 tau=args.tau, gamma_pos=args.gamma_pos, gamma_neg=args.gamma_neg,
                 label_smoothing=args.label_smoothing)
+    model_config = dict(model.model_config)
     criterion = build_loss(loss_config).to(device)
     optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay,
                             exclude_norm_bias=args.exclude_norm_bias_from_weight_decay)
@@ -539,6 +543,8 @@ def main(argv=None) -> int:
 
     config = {
         "model_name": args.model, "model_config": model_config, "loss_config": loss_config,
+        "backbone_dropout": model_config.get("backbone_dropout", 0.0),
+        "dci_mode": model_config.get("dci_mode", "full"),
         "optimizer_config": optimizer_config, "scheduler_config": scheduler_config,
         "selection_metric": args.selection_metric,
         "early_stopping_patience": args.early_stopping_patience,

@@ -26,6 +26,8 @@ class ResolvedParser(argparse.ArgumentParser):
         result = super().parse_args(tokens, namespace)
         explicit = {token.split("=")[0][2:].replace("-", "_") for token in tokens if token.startswith("--")}
         result._explicit = explicit
+        if result.model == "resnet1d18" and "base_dim" not in explicit:
+            result.base_dim = 64
         if result.preset == "paper":
             # CPU causal controls support disabling coupled L2 for new paper runs.
             # Explicit overrides and saved checkpoint settings still take precedence.
@@ -41,13 +43,17 @@ class ResolvedParser(argparse.ArgumentParser):
             self.error("--early-stopping-patience must be nonnegative")
         if not math.isfinite(result.early_stopping_min_delta) or result.early_stopping_min_delta < 0:
             self.error("--early-stopping-min-delta must be finite and nonnegative")
+        if not math.isfinite(result.backbone_dropout) or not 0 <= result.backbone_dropout < 1:
+            self.error("--backbone-dropout must be finite and in [0,1)")
+        if not result.checkpoint and result.model != "paper" and (result.backbone_dropout != 0 or result.dci_mode != "full"):
+            self.error("--backbone-dropout and --dci-mode require --model paper")
         return result
 
 
 def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.ArgumentParser:
     parser = ResolvedParser(description=description)
     parser.add_argument("--preset", choices=["legacy", "paper"], default="legacy")
-    parser.add_argument("--model", choices=["legacy", "paper"], default="legacy")
+    parser.add_argument("--model", choices=["legacy", "paper", "resnet1d18"], default="legacy")
     parser.add_argument("--prior-path", type=Path)
     parser.add_argument("--prior-mode", choices=["raw", "centered"], default="raw",
                         help="Optional centered, row-normalized priors at the original mean row norm")
@@ -67,6 +73,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
                         help="Parameter-free normalization of each pooled fusion gate descriptor")
     parser.add_argument("--dci-input-norm", choices=["none", "layernorm"], default="none",
                         help="Optional parameter-free channel normalization of both DCI inputs")
+    parser.add_argument("--backbone-dropout", type=float, default=0.0)
+    parser.add_argument("--dci-mode", choices=["full", "bypass"], default="full")
     parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
     parser.add_argument("--scheduler", choices=["step", "none", "warmup_cosine"], default="step")
     parser.add_argument("--schedule-epochs", type=int, default=None,

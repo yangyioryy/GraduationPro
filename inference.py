@@ -1,4 +1,4 @@
-"""Evaluate a saved MSS-Net checkpoint on PTB-XL fold 10."""
+"""Evaluate a saved ECG checkpoint on PTB-XL fold 10."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from utils.metrics import compute_multilabel_metrics
 
 
 def build_inference_parser():
-    parser = build_parser("Run MSS-Net inference on the official PTB-XL test fold")
+    parser = build_parser("Run ECG checkpoint inference on the official PTB-XL test fold")
     parser.set_defaults(batch_size=1)
     parser.add_argument(
         "--output-prefix", type=Path, default=Path("runs/mssnet/test_predictions")
