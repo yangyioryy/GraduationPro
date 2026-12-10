@@ -26,6 +26,12 @@ def build_model(model_name, *, labels, model_config, prior_payload=None):
             raise ValueError("Unknown legacy architecture settings")
         config = {"base_dim": 64, **config}
         model = MSS_net(nOUT=len(labels), **config)
+    elif model_name == "resnet1d18":
+        from .resnet1d import ResNet1D18
+        if set(config) - {"base_dim"}:
+            raise ValueError("Unknown resnet1d18 architecture settings")
+        config = {"base_dim": 64, **config}
+        model = ResNet1D18(nOUT=len(labels), **config)
     elif model_name == "paper":
         from .mssnet_paper import MSSNetPaper
         prior = validate_clinical_prior(prior_payload, labels)
@@ -46,13 +52,16 @@ def checkpoint_architecture(checkpoint):
         if not any(k.startswith("inconv.") for k in state) or not any(k.startswith("q2l_head.") for k in state):
             raise ValueError("Unrecognized checkpoint architecture")
         name = "legacy"
-    if name not in {"legacy", "paper"}:
+    if name not in {"legacy", "paper", "resnet1d18"}:
         raise ValueError(f"Unknown checkpoint model: {name}")
     config = checkpoint.get("model_config")
     if config is None:
-        if name == "paper":
-            raise ValueError("Paper checkpoint requires complete model_config")
+        if name in {"paper", "resnet1d18"}:
+            raise ValueError(f"{name} checkpoint requires complete model_config")
         config = {"base_dim": int(state["inconv.0.weight"].shape[0])}
+    if name == "resnet1d18":
+        if set(config) != {"base_dim"} or type(config["base_dim"]) is not int or config["base_dim"] <= 0:
+            raise ValueError("Invalid resnet1d18 architecture settings")
     if name == "paper":
         config = dict(config)
         # Pre-revision checkpoints used the original unnormalized forward path.
