@@ -69,17 +69,26 @@ class AdaptiveGatedSpectralInjection(nn.Module):
 
 class DualCrossScaleInteraction(nn.Module):
     """Leadwise cross-attention followed by a token/channel adaptive residual."""
-    def __init__(self, dim, num_heads=8, kv_stride=1, dropout=0.0, normalize_output=True):
+    def __init__(self, dim, num_heads=8, kv_stride=1, dropout=0.0, normalize_output=True,
+                 dci_input_norm="none"):
         super().__init__()
         _heads(dim, num_heads)
         _positive("kv_stride", kv_stride)
         self.kv_stride = kv_stride
+        if dci_input_norm not in ("none", "layernorm"):
+            raise ValueError("dci_input_norm must be none or layernorm")
+        self.dci_input_norm = dci_input_norm
         self.saliency = nn.Conv2d(2, 1, (1, 7), padding=(0, 3))
         self.attention = nn.MultiheadAttention(dim, num_heads, dropout=dropout, batch_first=True)
         self.gate = nn.Sequential(nn.Conv2d(2 * dim, dim, 1), nn.GELU(), nn.Conv2d(dim, dim, 1))
         self.output_norm = nn.LayerNorm(dim, eps=1e-6) if normalize_output else None
 
     def forward(self, rhythm, morphology, return_diagnostics=False):
+        if self.dci_input_norm == "layernorm":
+            rhythm, morphology = (
+                F.layer_norm(t.permute(0, 2, 3, 1), (t.shape[1],)).permute(0, 3, 1, 2)
+                for t in (rhythm, morphology)
+            )
         mask = torch.sigmoid(self.saliency(torch.cat((morphology.mean(1, keepdim=True),
                                                        morphology.amax(1, keepdim=True)), dim=1)))
         context = morphology * mask
@@ -181,7 +190,7 @@ class MSSNetPaper(nn.Module):
     """Raw-logit network with explicit frozen class anchors, independent of file I/O."""
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
                  num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2,
-                 prior_mode="raw", fusion_gate_norm="layernorm"):
+                 prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none"):
         super().__init__()
         if type(revision) is not int or revision not in (1, 2):
             raise ValueError("paper revision must be 1 or 2")
@@ -204,7 +213,8 @@ class MSSNetPaper(nn.Module):
                                          for d in (base_dim, 2 * base_dim))
         self.agsi = AdaptiveGatedSpectralInjection(4 * base_dim)
         self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout,
-                                             normalize_output=revision >= 2)
+                                             normalize_output=revision >= 2,
+                                             dci_input_norm=dci_input_norm)
         self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride, fusion_gate_norm)
 
     def forward_features(self, x):

@@ -2,7 +2,7 @@
 from .MSS_net import MSS_net
 from utils.clinical_prior import validate_clinical_prior
 
-PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw", fusion_gate_norm="layernorm")
+PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none")
 
 
 def _paper_config(config):
@@ -15,6 +15,8 @@ def _paper_config(config):
         raise ValueError("prior_mode must be raw or centered")
     if config.get("fusion_gate_norm", "layernorm") not in ("none", "layernorm"):
         raise ValueError("fusion_gate_norm must be none or layernorm")
+    if config.get("dci_input_norm", "none") not in ("none", "layernorm"):
+        raise ValueError("dci_input_norm must be none or layernorm")
     return {**PAPER_DEFAULTS, "kv_stride": 8 if revision == 1 else 1, **config}
 
 def build_model(model_name, *, labels, model_config, prior_payload=None):
@@ -58,6 +60,7 @@ def checkpoint_architecture(checkpoint):
         config.setdefault("prior_mode", "raw")
         # Every checkpoint predating this field used unnormalized descriptors.
         config.setdefault("fusion_gate_norm", "none")
+        config.setdefault("dci_input_norm", "none")
         if set(config) != set(PAPER_DEFAULTS):
             raise ValueError("Paper checkpoint requires complete architecture settings")
         config = _paper_config(config)

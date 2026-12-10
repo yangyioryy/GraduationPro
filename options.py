@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -36,6 +37,10 @@ class ResolvedParser(argparse.ArgumentParser):
             result.kv_stride = 8 if result.paper_revision == 1 else 1
         if result.loss is None:
             result.loss = "paper" if result.model == "paper" else "bce"
+        if result.early_stopping_patience < 0:
+            self.error("--early-stopping-patience must be nonnegative")
+        if not math.isfinite(result.early_stopping_min_delta) or result.early_stopping_min_delta < 0:
+            self.error("--early-stopping-min-delta must be finite and nonnegative")
         return result
 
 
@@ -60,6 +65,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--fusion-stride", type=int, default=1)
     parser.add_argument("--fusion-gate-norm", choices=["none", "layernorm"], default="layernorm",
                         help="Parameter-free normalization of each pooled fusion gate descriptor")
+    parser.add_argument("--dci-input-norm", choices=["none", "layernorm"], default="none",
+                        help="Optional parameter-free channel normalization of both DCI inputs")
     parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
     parser.add_argument("--scheduler", choices=["step", "none", "warmup_cosine"], default="step")
     parser.add_argument("--schedule-epochs", type=int, default=None,
@@ -72,11 +79,17 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "runs" / "mssnet")
     parser.add_argument("--checkpoint", type=Path, default=None, help="Checkpoint to resume from")
     parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--early-stopping-patience", type=int, default=0,
+                        help="Stop after N validation epochs without significant improvement; 0 disables")
+    parser.add_argument("--early-stopping-min-delta", type=float, default=0.,
+                        help="Minimum increase over the early-stopping reference score")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--samples", type=int, default=5000)
     parser.add_argument("--base-dim", type=int, default=64, help="MSS-Net encoder width; must be even")
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--exclude-norm-bias-from-weight-decay", action="store_true",
+                        help="AdamW only: exclude bias, vectors, scalars and GRN parameters from decay")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="auto", help="auto, cpu, or a torch device string")

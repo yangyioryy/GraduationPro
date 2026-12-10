@@ -380,7 +380,7 @@ def architecture_config(args):
         config.update(fusion_dim=args.fusion_dim, num_heads=args.attention_heads,
                       kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=0.0,
                       revision=args.paper_revision, prior_mode=args.prior_mode,
-                      fusion_gate_norm=args.fusion_gate_norm)
+                      fusion_gate_norm=args.fusion_gate_norm, dci_input_norm=args.dci_input_norm)
     return config
 
 
@@ -398,7 +398,8 @@ def restore_resume_options(args, checkpoint):
     if "preset" in args._explicit and args.preset != name:
         raise ValueError("Explicit --preset contradicts checkpoint architecture")
     saved = checkpoint.get("config", {})
-    values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"))
+    values = dict(model=name, loss=checkpoint.get("loss_config", {}).get("name", "bce"),
+                  exclude_norm_bias_from_weight_decay=False)
     names = {"num_heads": "attention_heads", "revision": "paper_revision"}
     values.update({names.get(k, k): v for k, v in architecture.items() if k != "dropout"})
     for key in ("samples", "batch_size", "seed"):
@@ -409,20 +410,55 @@ def restore_resume_options(args, checkpoint):
     opt = checkpoint.get("optimizer_config") or saved.get("optimizer_config")
     if opt:
         values.update(optimizer=opt["name"], learning_rate=opt["lr"], weight_decay=opt["weight_decay"])
+        values["exclude_norm_bias_from_weight_decay"] = opt.get("exclude_norm_bias", False)
     elif checkpoint.get("optimizer"):
         group = checkpoint["optimizer"]["param_groups"][0]
         values.update(optimizer="adamw", learning_rate=group["lr"], weight_decay=group["weight_decay"])
+        values["exclude_norm_bias_from_weight_decay"] = False
     sched = checkpoint.get("scheduler_config") or saved.get("scheduler_config")
     values["scheduler"] = sched["name"] if sched else ("step" if checkpoint.get("scheduler") is not None else "none")
     if sched and sched["name"] == "warmup_cosine":
         values.update({key: sched[key] for key in ("schedule_epochs", "warmup_epochs", "warmup_start_factor", "min_lr")})
     values["selection_metric"] = checkpoint.get("selection_metric", "macro_ap")
+    for key in ("early_stopping_patience", "early_stopping_min_delta"):
+        if key in saved:
+            values[key] = saved[key]
     for key, value in values.items():
         if key in args._explicit and getattr(args, key) != value:
             raise ValueError(f"Explicit --{key.replace('_', '-')} contradicts checkpoint ({value})")
         setattr(args, key, value)
     if "prior_path" in args._explicit:
         raise ValueError("Resume uses its embedded prior; --prior-path is contradictory")
+
+
+def update_early_stopping(state, score, patience, min_delta):
+    """Advance only after completed validation; best.pt uses its own strict maximum."""
+    if patience == 0:
+        return dict(state)
+    result = dict(state)
+    reference = result.get("reference")
+    if reference is None or score > reference + min_delta:
+        result.update(reference=float(score), wait=0)
+    else:
+        result["wait"] = result.get("wait", 0) + 1
+    result["stopped"] = result["wait"] >= patience
+    return result
+
+
+def optimizer_parameters(model, optimizer_name, weight_decay, exclude_norm_bias=False):
+    """Keep historical single-group optimizers intact unless explicitly requested."""
+    if not exclude_norm_bias:
+        return model.parameters()
+    if optimizer_name != "adamw":
+        raise ValueError("--exclude-norm-bias-from-weight-decay requires --optimizer adamw")
+    decay, no_decay = [], []
+    for name, parameter in model.named_parameters():
+        if name.endswith("bias") or parameter.ndim <= 1 or ".grn." in name:
+            no_decay.append(parameter)
+        else:
+            decay.append(parameter)
+    return [{"params": decay, "weight_decay": weight_decay},
+            {"params": no_decay, "weight_decay": 0.}]
 
 
 def main(argv=None) -> int:
@@ -441,6 +477,8 @@ def main(argv=None) -> int:
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False) if args.checkpoint else None
     if checkpoint is not None:
         restore_resume_options(args, checkpoint)
+    if args.exclude_norm_bias_from_weight_decay and args.optimizer != "adamw":
+        raise ValueError("--exclude-norm-bias-from-weight-decay requires --optimizer adamw")
     scheduler_config = resolve_scheduler_config(args, checkpoint)
     seed_everything(args.seed)
     device = resolve_device(args.device)
@@ -466,13 +504,17 @@ def main(argv=None) -> int:
                 tau=args.tau, gamma_pos=args.gamma_pos, gamma_neg=args.gamma_neg,
                 label_smoothing=args.label_smoothing)
     criterion = build_loss(loss_config).to(device)
-    optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay)
+    optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay,
+                            exclude_norm_bias=args.exclude_norm_bias_from_weight_decay)
     optimizer_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[args.optimizer]
-    optimizer = optimizer_cls(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
+    optimizer = optimizer_cls(optimizer_parameters(model, args.optimizer, args.weight_decay,
+                              args.exclude_norm_bias_from_weight_decay),
+                              lr=args.learning_rate, weight_decay=args.weight_decay)
     scheduler = build_scheduler(optimizer, scheduler_config)
     start_epoch = 1
     best_metric = float("-inf")
     resume_progress = None
+    early_stopping_state = {"reference": None, "wait": 0, "stopped": False}
     if args.checkpoint:
         if checkpoint.get("labels") != list(DEFAULT_LABELS):
             raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
@@ -481,6 +523,7 @@ def main(argv=None) -> int:
         if scheduler is not None and checkpoint.get("scheduler") is not None:
             scheduler.load_state_dict(checkpoint["scheduler"])
         saved_progress = checkpoint.get("training_progress", {})
+        early_stopping_state.update(saved_progress.get("early_stopping_state", {}))
         epoch_complete = bool(saved_progress.get("epoch_complete", True))
         if epoch_complete:
             start_epoch = int(checkpoint["epoch"]) + 1
@@ -498,6 +541,8 @@ def main(argv=None) -> int:
         "model_name": args.model, "model_config": model_config, "loss_config": loss_config,
         "optimizer_config": optimizer_config, "scheduler_config": scheduler_config,
         "selection_metric": args.selection_metric,
+        "early_stopping_patience": args.early_stopping_patience,
+        "early_stopping_min_delta": args.early_stopping_min_delta,
         "data_root": str(args.data_root.resolve()),
         "samples": args.samples,
         "base_dim": args.base_dim,
@@ -530,6 +575,9 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGINT, request_stop)
     try:
         for epoch in range(start_epoch, args.epochs + 1):
+            if args.early_stopping_patience and early_stopping_state["stopped"]:
+                print("Early stopping was already reached in the resumed checkpoint.", flush=True)
+                break
             started = time.perf_counter()
             epoch_learning_rate = optimizer.param_groups[0]["lr"]
             if resume_progress is not None and epoch == start_epoch:
@@ -550,6 +598,7 @@ def main(argv=None) -> int:
                     "elapsed_seconds": 0.0,
                     "train_loader_generator_state": train_loader.generator.get_state().clone(),
                 }
+            current_progress["early_stopping_state"] = dict(early_stopping_state)
 
             def save_last(progress):
                 _save_checkpoint(
@@ -596,6 +645,10 @@ def main(argv=None) -> int:
             is_best = score > best_metric
             if is_best:
                 best_metric = score
+            early_stopping_state = update_early_stopping(
+                early_stopping_state, score, args.early_stopping_patience,
+                args.early_stopping_min_delta)
+            current_progress["early_stopping_state"] = dict(early_stopping_state)
 
             # Mark completion before the scheduler step so a stop during final
             # checkpoint I/O resumes at the next epoch instead of stepping twice.
@@ -636,6 +689,11 @@ def main(argv=None) -> int:
                 "learning_rate": epoch_learning_rate,
                 "next_learning_rate": optimizer.param_groups[0]["lr"],
                 "device": str(device),
+                "early_stopping": {
+                    "patience": args.early_stopping_patience,
+                    "min_delta": args.early_stopping_min_delta,
+                    **early_stopping_state,
+                },
             }
             _append_jsonl(log_path, result)
             gate_message = (" fusion_gate=[" + ",".join(f"{w:.4f}" for w in validation_fusion_gate["mean"]) + "]"
@@ -650,6 +708,11 @@ def main(argv=None) -> int:
             )
             if stop_state["requested"]:
                 raise TrainingInterrupted("Stop requested after completing the epoch")
+            if early_stopping_state["stopped"]:
+                print(f"Early stopping at epoch {epoch}: no score improvement greater than "
+                      f"{args.early_stopping_min_delta} for {args.early_stopping_patience} "
+                      "completed validation epochs; use best.pt for selected weights.", flush=True)
+                break
     except TrainingNumericalError as error:
         failure_path = _save_numerical_failure(
             args.output_dir, error, model, optimizer, scheduler, best_metric, config, current_progress)
