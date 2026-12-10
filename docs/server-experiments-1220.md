@@ -7,31 +7,42 @@
 服务器已有仓库、Conda、数据与先验时，从这里开始。下面项目路径按当前服务器记录填写，可按实际位置调整。先将本次本地提交推送或同步到服务器；仅执行 git pull 不能获取尚未发布的本地提交。本文档由 Git 跟踪，datasets、runs 和真实先验不由 Git 同步。
 
 ```bash
+tmux new -s exp1220
+# 以下命令均在新打开的 tmux shell 中执行
 cd /home/csucp/data/yy/GraduationPro
 conda activate mssnet
 git pull --ff-only
 python -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
 export PYTHON=python DEVICE=cuda NUM_WORKERS=4
+export DATA_ROOT="$PWD/datasets/ptb-xl-1.0.3/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.3"
+export PRIOR_PATH="$PWD/runs/priors/ptbxl_clinicalbert.pt"
+export OUTPUT_ROOT="$PWD/runs/exp1220"
+test -f "$DATA_ROOT/ptbxl_database.csv"
+test -f "$PRIOR_PATH"
 ```
 
 默认数据、先验和输出均位于项目目录；无需重新创建环境。先做完整宽度64、batch8、5000点的 GPU 一批 smoke，检查实际显存容量。本地宽度8的 CPU 验证不能替代这一项。使用全新的 smoke 目录，避免覆盖旧结果。
 
 ```bash
-python train_interface.py --preset paper --prior-path runs/priors/ptbxl_clinicalbert.pt \
+python train_interface.py --preset paper --prior-path "$PRIOR_PATH" --data-root "$DATA_ROOT" \
   --base-dim 64 --fusion-dim 128 --attention-heads 8 --samples 5000 --batch-size 8 \
   --prior-mode raw --fusion-gate-norm layernorm --dci-input-norm layernorm \
   --backbone-dropout .2 --dci-mode full --device cuda --epochs 1 \
+  --seed 1234 --optimizer adam --learning-rate .0003 --weight-decay 0 \
+  --scheduler warmup_cosine --schedule-epochs 100 --warmup-epochs 3 \
+  --warmup-start-factor .01 --min-lr .000001 --selection-metric macro_auc \
+  --early-stopping-patience 8 --early-stopping-min-delta .001 \
   --output-dir runs/smoke-1220-gpu-fullwidth --max-train-records 16 \
   --max-valid-records 8 --max-train-batches 1 --max-valid-batches 1
 ```
 
-smoke 成功后在 tmux 中用一条命令顺序启动两个优先训练；`pipefail` 保留训练失败状态，首项失败不会启动第二项。控制台日志写入独立文件，`noclobber` 防止覆盖已有日志。
+smoke 成功后，在同一个 tmux shell 中用一条命令顺序启动两个优先训练；首项失败不会启动第二项。控制台输出重定向到独立日志，另一个终端用 tail 查看；`noclobber` 防止覆盖已有日志。
 
 ```bash
-tmux new -s exp1220
 set -euo pipefail
 set -o noclobber
-bash scripts/run_experiments_1220.sh baseline resnet18-bce 2>&1 | tee --output-error=exit-nopipe /dev/fd/3 3>runs/exp1220-baseline-console.log && bash scripts/run_experiments_1220.sh dropout paper-dropout-02 2>&1 | tee --output-error=exit-nopipe /dev/fd/3 3>runs/exp1220-dropout-console.log
+bash scripts/run_experiments_1220.sh --dry-run dropout paper-dropout-02
+bash scripts/run_experiments_1220.sh baseline resnet18-bce >runs/exp1220-baseline-console.log 2>&1 && bash scripts/run_experiments_1220.sh dropout paper-dropout-02 >runs/exp1220-dropout-console.log 2>&1
 ```
 
 另一个终端用 `tail -f runs/exp1220-dropout-console.log` 查看控制台。完成两项后才运行可选 `bash scripts/run_experiments_1220.sh no-dci paper-no-dci`。后文提供中断恢复和产物检查命令。
@@ -81,16 +92,7 @@ python inference.py --checkpoint runs/smoke-1220-baseline/best.pt \
 
 paper smoke 将首条模型参数换成 `--model paper --loss paper --base-dim 8 --fusion-dim 16 --attention-heads 2 --prior-path "$PRIOR_PATH" --prior-mode raw --fusion-gate-norm layernorm --dci-input-norm layernorm --backbone-dropout .2 --dci-mode full`，并使用不同输出目录；bypass 使用 `--backbone-dropout 0 --dci-mode bypass`。
 
-## 正式运行与恢复
-
-```bash
-bash scripts/run_experiments_1220.sh --dry-run dropout paper-dropout-02
-tmux new -s exp1220
-bash scripts/run_experiments_1220.sh baseline resnet18-bce
-bash scripts/run_experiments_1220.sh dropout paper-dropout-02
-# 完成两项优先实验后，再运行可选消融
-bash scripts/run_experiments_1220.sh no-dci paper-no-dci
-```
+## 恢复与结果检查
 
 Ctrl+B 后按 D 分离会话；`tmux attach -t exp1220` 恢复。建议逐项训练避免争抢显存。5000 点完整注意力可能占用较多显存；若修改 batch 等条件，应记录变更并避免把它当作相同控制条件。
 
@@ -105,7 +107,7 @@ python inference.py --checkpoint "$OUTPUT_ROOT/paper-dropout-02/best.pt" \
   --data-root "$DATA_ROOT" --device cuda --output-prefix "$OUTPUT_ROOT/paper-dropout-02/test"
 ```
 
-恢复保留架构、损失、优化器、调度、随机状态和早停状态，不注入 fresh 参数；已到最大轮数或已早停不会自动延长。
+恢复保留架构、损失、优化器、调度、随机状态和早停状态，不注入 fresh 参数；已到最大轮数或已早停不会自动延长。恢复使用 checkpoint 保存的学习率和调度状态，不重新使用初始学习率。若重新连接后打开了新的 shell，请重新执行开头的 cd、conda activate 和全部 export 命令。
 
 ## 配置和解释边界
 
