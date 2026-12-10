@@ -42,6 +42,7 @@ bash scripts/run_experiments_1220.sh baseline resnet18-bce 2>&1 | tee --output-e
 
 ```bash
 rsync -av --exclude .git --exclude datasets --exclude runs ./ USER@HOST:/work/GraduationPro/
+ssh USER@HOST 'mkdir -p /work/GraduationPro/runs/priors /data/ptbxl'
 rsync -av /local/ptbxl/ USER@HOST:/data/ptbxl/
 rsync -av runs/priors/ptbxl_clinicalbert.pt USER@HOST:/work/GraduationPro/runs/priors/
 cd /work/GraduationPro
