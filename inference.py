@@ -11,7 +11,7 @@ import pandas as pd
 import torch
 
 from dataloader import DEFAULT_LABELS, create_dataloaders
-from models.factory import build_model_from_checkpoint
+from models.factory import build_model_from_checkpoint, checkpoint_architecture
 from utils.paper_loss import build_loss, prediction_logits
 from options import build_parser
 from train_interface import resolve_device
@@ -85,6 +85,11 @@ def main(argv=None) -> int:
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
     if checkpoint.get("labels") != list(DEFAULT_LABELS):
         raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
+    name, architecture = checkpoint_architecture(checkpoint)
+    for key, default in (("fusion_value_norm", "none"), ("morphology_residual_scale", 1.0)):
+        value = getattr(args, key)
+        if (key in args._explicit and value != architecture.get(key, default)) or (name != "paper" and value != default):
+            raise ValueError(f"Explicit --{key.replace(chr(95), chr(45))} contradicts checkpoint architecture")
     saved_config = checkpoint.get("config", {})
     samples = int(saved_config.get("samples", args.samples))
     base_dim = int(saved_config.get("base_dim", args.base_dim))

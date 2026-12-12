@@ -281,10 +281,19 @@ def _run_train_epoch(
 
 @torch.no_grad()
 def _run_validation(model, loader, criterion, device, max_batches=None, stop_requested=None,
-                    fusion_stats=None):
+                    fusion_stats=None, fusion_value_stats=None):
     model.eval()
     losses, targets_all, probs_all = [], [], []
-    gate = getattr(getattr(model, "fusion", None), "gate", None)
+    fusion = getattr(model, "fusion", None)
+    gate = getattr(fusion, "gate", None)
+    value_reductions = {}
+    sink_installed = False
+    if fusion_value_stats is not None:
+        fusion_value_stats.clear()
+    def collect_values(values):
+        if not value_reductions:
+            value_reductions.update(values)
+        fusion.diagnostic_sink = None
     totals = {}
     record_count = 0
     if fusion_stats is not None:
@@ -296,7 +305,8 @@ def _run_validation(model, loader, criterion, device, max_batches=None, stop_req
         record_count += weights.shape[0]
         batch = {"sum": weights.sum(dim=0), "min": weights.amin(dim=0),
                  "max": weights.amax(dim=0),
-                 "near_single": (weights.amax(dim=1) >= .999).sum()}
+                 "near_single": (weights.amax(dim=1) >= .999).sum(),
+                 "entropy": -(weights * weights.clamp_min(torch.finfo(weights.dtype).tiny).log()).sum()}
         if not totals:
             totals.update(batch)
         else:
@@ -304,9 +314,15 @@ def _run_validation(model, loader, criterion, device, max_batches=None, stop_req
             totals["min"] = torch.minimum(totals["min"], batch["min"])
             totals["max"] = torch.maximum(totals["max"], batch["max"])
             totals["near_single"].add_(batch["near_single"])
+            totals["entropy"].add_(batch["entropy"])
 
     hook = gate.register_forward_hook(collect_gate) if fusion_stats is not None and gate is not None else None
     try:
+        if fusion_value_stats is not None and hasattr(fusion, "diagnostic_sink"):
+            if fusion.diagnostic_sink is not None:
+                raise ValueError("Fusion diagnostic sink already installed")
+            fusion.diagnostic_sink = collect_values
+            sink_installed = True
         for inputs, targets, _ in _batches(loader, max_batches):
             if stop_requested is not None and stop_requested():
                 raise TrainingInterrupted("Stop requested during validation")
@@ -320,14 +336,25 @@ def _run_validation(model, loader, criterion, device, max_batches=None, stop_req
         if record_count:
             # One device-to-host transfer after validation; no hook synchronizations.
             packed = torch.cat((totals["sum"] / record_count, totals["min"], totals["max"],
-                                (totals["near_single"] / record_count).reshape(1))).cpu().tolist()
+                                (totals["near_single"] / record_count).reshape(1),
+                                (totals["entropy"] / record_count).reshape(1))).cpu().tolist()
             width = totals["sum"].numel()
             fusion_stats.update(record_count=record_count, mean=packed[:width],
                                 min=packed[width:2 * width], max=packed[2 * width:3 * width],
-                                near_single_branch_fraction=packed[-1],
+                                near_single_branch_fraction=packed[-2],
+                                scope="full_validation", entropy_mean=packed[-1],
+                                entropy_normalized_mean=packed[-1] / np.log(width),
                                 near_single_branch_threshold=.999)
+        if value_reductions:
+            fusion_value_stats.update(scope="first_validation_batch", batch_count=1,
+                                      record_count=value_reductions["record_count"], branches=["F1", "F2", "F3"])
+            keys = ("feature_rms", "projected_pre_norm_rms", "projected_post_norm_rms")
+            packed_values = torch.stack([value_reductions[k] for k in keys]).cpu().tolist()
+            fusion_value_stats.update(zip(keys, packed_values))
         return float(np.mean(losses)), np.concatenate(targets_all), np.concatenate(probs_all)
     finally:
+        if sink_installed:
+            fusion.diagnostic_sink = None
         if hook is not None:
             hook.remove()
 
@@ -381,7 +408,8 @@ def architecture_config(args):
                       kv_stride=args.kv_stride, fusion_stride=args.fusion_stride, dropout=getattr(args, "dropout", 0.0),
                       revision=args.paper_revision, prior_mode=args.prior_mode,
                       fusion_gate_norm=args.fusion_gate_norm, dci_input_norm=args.dci_input_norm,
-                      backbone_dropout=args.backbone_dropout, dci_mode=args.dci_mode)
+                      backbone_dropout=args.backbone_dropout, dci_mode=args.dci_mode,
+                      fusion_value_norm=args.fusion_value_norm, morphology_residual_scale=args.morphology_residual_scale)
     return config
 
 
@@ -428,8 +456,8 @@ def restore_resume_options(args, checkpoint):
         if key in args._explicit and getattr(args, key) != value:
             raise ValueError(f"Explicit --{key.replace('_', '-')} contradicts checkpoint ({value})")
         setattr(args, key, value)
-    if args.model != "paper" and (args.backbone_dropout != 0 or args.dci_mode != "full"):
-        raise ValueError("--backbone-dropout and --dci-mode require a paper checkpoint")
+    if args.model != "paper" and (args.backbone_dropout != 0 or args.dci_mode != "full" or args.fusion_value_norm != "none" or args.morphology_residual_scale != 1.0):
+        raise ValueError("nondefault paper controls require a paper checkpoint")
     if "prior_path" in args._explicit:
         raise ValueError("Resume uses its embedded prior; --prior-path is contradictory")
 
@@ -635,6 +663,7 @@ def main(argv=None) -> int:
                 stop_requested=lambda: stop_state["requested"],
             )
             validation_fusion_gate = {}
+            validation_fusion_values = {}
             valid_loss, targets, probabilities = _run_validation(
                 model,
                 valid_loader,
@@ -642,6 +671,7 @@ def main(argv=None) -> int:
                 device,
                 args.max_valid_batches,
                 fusion_stats=validation_fusion_gate,
+                fusion_value_stats=validation_fusion_values,
                 stop_requested=lambda: stop_state["requested"],
             )
             metrics = compute_multilabel_metrics(targets, probabilities)
@@ -689,6 +719,7 @@ def main(argv=None) -> int:
                 "valid_loss": valid_loss,
                 "validation_metrics": metrics,
                 "validation_fusion_gate": validation_fusion_gate,
+                "validation_fusion_values": validation_fusion_values,
                 "loss_config": loss_config,
                 "probability_logits": "calibrated" if args.loss == "paper" else "raw",
                 "seconds": time.perf_counter() - started,

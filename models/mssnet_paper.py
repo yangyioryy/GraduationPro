@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import torch
+import math
+import numbers
 from torch import nn
 from torch.nn import functional as F
 
@@ -16,6 +18,13 @@ def _heads(dim, num_heads):
     _positive("num_heads", num_heads)
     if dim % num_heads:
         raise ValueError("attention dimension must be divisible by num_heads")
+
+
+def validate_residual_scale(value):
+    if (isinstance(value, bool) or not isinstance(value, numbers.Real)
+            or not math.isfinite(value) or not 0 < value <= 1):
+        raise ValueError("morphology_residual_scale must be finite and in (0,1]")
+    return float(value)
 
 
 class GRN(nn.Module):
@@ -33,8 +42,9 @@ class GRN(nn.Module):
 
 
 class MorphologyBlock(nn.Module):
-    def __init__(self, dim, dropout=0.0, backbone_dropout=0.0):
+    def __init__(self, dim, dropout=0.0, backbone_dropout=0.0, morphology_residual_scale=1.0):
         super().__init__()
+        self.morphology_residual_scale = validate_residual_scale(morphology_residual_scale)
         self.depthwise = nn.Conv2d(dim, dim, (1, 31), padding=(0, 15), groups=dim)
         self.norm = nn.LayerNorm(dim, eps=1e-6)
         self.expand = nn.Linear(dim, 4 * dim)
@@ -46,7 +56,8 @@ class MorphologyBlock(nn.Module):
     def forward(self, x):
         h = self.norm(self.depthwise(x).permute(0, 2, 3, 1))
         h = self.project(self.grn(F.gelu(self.expand(h))))
-        return x + self.backbone_dropout(self.dropout(h.permute(0, 3, 1, 2)))
+        residual = self.backbone_dropout(self.dropout(h.permute(0, 3, 1, 2)))
+        return x + residual if self.morphology_residual_scale == 1.0 else x + residual * self.morphology_residual_scale
 
 
 class AdaptiveGatedSpectralInjection(nn.Module):
@@ -121,8 +132,13 @@ class DualCrossScaleInteraction(nn.Module):
 
 
 class GatedScaleFusion(nn.Module):
-    def __init__(self, dims, out_dim=128, fusion_stride=1, fusion_gate_norm="layernorm"):
+    def __init__(self, dims, out_dim=128, fusion_stride=1, fusion_gate_norm="layernorm",
+                 fusion_value_norm="none"):
         super().__init__()
+        if fusion_value_norm not in ("none", "layernorm"):
+            raise ValueError("fusion_value_norm must be none or layernorm")
+        self.fusion_value_norm = fusion_value_norm
+        self.diagnostic_sink = None
         if len(dims) != 3:
             raise ValueError("fusion requires exactly three scales")
         _positive("fusion_stride", fusion_stride)
@@ -136,6 +152,8 @@ class GatedScaleFusion(nn.Module):
     def forward(self, features, return_weights=False):
         target_time = features[1].shape[-1]
         aligned = []
+        pre_norm_rms = []
+        sink = self.diagnostic_sink
         for projection, feature in zip(self.projections, features):
             h = projection(feature)
             if h.shape[-1] != target_time:
@@ -144,7 +162,16 @@ class GatedScaleFusion(nn.Module):
                                   mode="linear", align_corners=False).reshape(b, c, leads, target_time)
             if self.fusion_stride > 1:
                 h = F.avg_pool2d(h, (1, self.fusion_stride), ceil_mode=True)
+            if sink is not None:
+                pre_norm_rms.append(h.detach().float().square().mean().sqrt())
+            if self.fusion_value_norm == "layernorm":
+                h = F.layer_norm(h.permute(0, 2, 3, 1), (h.shape[1],)).permute(0, 3, 1, 2)
             aligned.append(h)
+        if sink is not None:
+            sink({"record_count": features[0].shape[0],
+                  "feature_rms": torch.stack([h.detach().float().square().mean().sqrt() for h in features]),
+                  "projected_pre_norm_rms": torch.stack(pre_norm_rms),
+                  "projected_post_norm_rms": torch.stack([h.detach().float().square().mean().sqrt() for h in aligned])})
         descriptor = torch.cat(aligned, dim=1).mean(dim=(2, 3))
         if self.fusion_gate_norm == "layernorm":
             # Normalize gate descriptors only; preserve projected branch values.
@@ -203,8 +230,10 @@ class MSSNetPaper(nn.Module):
     def __init__(self, nOUT, *, prior_embeddings, base_dim=64, fusion_dim=128,
                  num_heads=8, kv_stride=None, fusion_stride=1, dropout=0.0, revision=2,
                  prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none",
-                 backbone_dropout=0.0, dci_mode="full"):
+                 backbone_dropout=0.0, dci_mode="full", fusion_value_norm="none",
+                 morphology_residual_scale=1.0):
         super().__init__()
+        validate_residual_scale(morphology_residual_scale)
         if type(revision) is not int or revision not in (1, 2):
             raise ValueError("paper revision must be 1 or 2")
         self.revision = revision
@@ -222,7 +251,7 @@ class MSSNetPaper(nn.Module):
         if prior_embeddings.shape[0] != nOUT:
             raise ValueError("prior row count must equal nOUT")
         self.stem = nn.Conv2d(1, base_dim, (1, 15), stride=(1, 2), padding=(0, 7))
-        self.stages = nn.ModuleList(nn.Sequential(*(MorphologyBlock(d, dropout, backbone_dropout) for _ in range(2)))
+        self.stages = nn.ModuleList(nn.Sequential(*(MorphologyBlock(d, dropout, backbone_dropout, morphology_residual_scale) for _ in range(2)))
                                     for d in (base_dim, 2 * base_dim, 4 * base_dim))
         self.downsamples = nn.ModuleList(nn.Conv2d(d, 2 * d, (1, 3), stride=(1, 2), padding=(0, 1))
                                          for d in (base_dim, 2 * base_dim))
@@ -230,7 +259,7 @@ class MSSNetPaper(nn.Module):
         self.dci = DualCrossScaleInteraction(4 * base_dim, num_heads, kv_stride, dropout,
                                              normalize_output=revision >= 2,
                                              dci_input_norm=dci_input_norm, dci_mode=dci_mode)
-        self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride, fusion_gate_norm)
+        self.fusion = GatedScaleFusion((base_dim, 4 * base_dim, 4 * base_dim), fusion_dim, fusion_stride, fusion_gate_norm, fusion_value_norm)
 
     def forward_features(self, x):
         if x.ndim == 3:

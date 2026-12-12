@@ -2,7 +2,7 @@
 from .MSS_net import MSS_net
 from utils.clinical_prior import validate_clinical_prior
 
-PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none", backbone_dropout=0.0, dci_mode="full")
+PAPER_DEFAULTS = dict(base_dim=64, fusion_dim=128, num_heads=8, kv_stride=1, fusion_stride=1, dropout=0.0, revision=2, prior_mode="raw", fusion_gate_norm="layernorm", dci_input_norm="none", backbone_dropout=0.0, dci_mode="full", fusion_value_norm="none", morphology_residual_scale=1.0)
 
 
 def _paper_config(config):
@@ -21,6 +21,10 @@ def _paper_config(config):
         raise ValueError("backbone_dropout must be finite and in [0,1)")
     if config.get("dci_mode", "full") not in ("full", "bypass"):
         raise ValueError("dci_mode must be full or bypass")
+    from .mssnet_paper import validate_residual_scale
+    validate_residual_scale(config.get("morphology_residual_scale", 1.0))
+    if config.get("fusion_value_norm", "none") not in ("none", "layernorm"):
+        raise ValueError("fusion_value_norm must be none or layernorm")
     return {**PAPER_DEFAULTS, "kv_stride": 8 if revision == 1 else 1, **config}
 
 def build_model(model_name, *, labels, model_config, prior_payload=None):
@@ -76,6 +80,8 @@ def checkpoint_architecture(checkpoint):
         config.setdefault("dci_input_norm", "none")
         config.setdefault("backbone_dropout", 0.0)
         config.setdefault("dci_mode", "full")
+        config.setdefault("fusion_value_norm", "none")
+        config.setdefault("morphology_residual_scale", 1.0)
         if set(config) != set(PAPER_DEFAULTS):
             raise ValueError("Paper checkpoint requires complete architecture settings")
         config = _paper_config(config)

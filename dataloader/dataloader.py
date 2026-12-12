@@ -80,7 +80,7 @@ def load_ptbxl_metadata(
     metadata = metadata.copy()
     metadata["target"] = targets
     metadata["record_path"] = metadata["filename_hr"].map(
-        lambda name: str((root / str(name).replace("/", "\\")).resolve())
+        lambda name: str((root / str(name).replace("\\", "/")).resolve())
     )
     for index, name in enumerate(labels):
         metadata[name] = np.asarray(targets, dtype=np.float32)[:, index]

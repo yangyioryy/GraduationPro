@@ -45,8 +45,10 @@ class ResolvedParser(argparse.ArgumentParser):
             self.error("--early-stopping-min-delta must be finite and nonnegative")
         if not math.isfinite(result.backbone_dropout) or not 0 <= result.backbone_dropout < 1:
             self.error("--backbone-dropout must be finite and in [0,1)")
-        if not result.checkpoint and result.model != "paper" and (result.backbone_dropout != 0 or result.dci_mode != "full"):
-            self.error("--backbone-dropout and --dci-mode require --model paper")
+        if not math.isfinite(result.morphology_residual_scale) or not 0 < result.morphology_residual_scale <= 1:
+            self.error("--morphology-residual-scale must be finite and in (0,1]")
+        if not result.checkpoint and result.model != "paper" and (result.backbone_dropout != 0 or result.dci_mode != "full" or result.fusion_value_norm != "none" or result.morphology_residual_scale != 1.0):
+            self.error("nondefault paper controls require --model paper")
         return result
 
 
@@ -75,6 +77,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
                         help="Optional parameter-free channel normalization of both DCI inputs")
     parser.add_argument("--backbone-dropout", type=float, default=0.0)
     parser.add_argument("--dci-mode", choices=["full", "bypass"], default="full")
+    parser.add_argument("--fusion-value-norm", choices=["none", "layernorm"], default="none")
+    parser.add_argument("--morphology-residual-scale", type=float, default=1.0)
     parser.add_argument("--optimizer", choices=["adamw", "adam"], default="adamw")
     parser.add_argument("--scheduler", choices=["step", "none", "warmup_cosine"], default="step")
     parser.add_argument("--schedule-epochs", type=int, default=None,
