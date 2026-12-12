@@ -47,6 +47,10 @@ class ResolvedParser(argparse.ArgumentParser):
             self.error("--backbone-dropout must be finite and in [0,1)")
         if not math.isfinite(result.morphology_residual_scale) or not 0 < result.morphology_residual_scale <= 1:
             self.error("--morphology-residual-scale must be finite and in (0,1]")
+        if not math.isfinite(result.bce_positive_weight_power) or not 0 <= result.bce_positive_weight_power <= 1:
+            self.error("--bce-positive-weight-power must be finite and in [0,1]")
+        if not result.checkpoint and result.bce_positive_weight_power > 0 and result.loss != "bce":
+            self.error("--bce-positive-weight-power requires --loss bce")
         if not result.checkpoint and result.model != "paper" and (result.backbone_dropout != 0 or result.dci_mode != "full" or result.fusion_value_norm != "none" or result.morphology_residual_scale != 1.0):
             self.error("nondefault paper controls require --model paper")
         return result
@@ -60,6 +64,8 @@ def build_parser(description: str = "Train MSS-Net on PTB-XL") -> argparse.Argum
     parser.add_argument("--prior-mode", choices=["raw", "centered"], default="raw",
                         help="Optional centered, row-normalized priors at the original mean row norm")
     parser.add_argument("--loss", choices=["bce", "paper"], default=None)
+    parser.add_argument("--bce-positive-weight-power", type=float, default=0.0,
+                        help="Opt-in train-fold BCE positive weighting, power in [0,1], capped at 3")
     parser.add_argument("--tau", type=float, default=1.0)
     parser.add_argument("--gamma-pos", type=float, default=0.0)
     parser.add_argument("--gamma-neg", type=float, default=4.0)

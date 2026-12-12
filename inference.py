@@ -12,7 +12,7 @@ import torch
 
 from dataloader import DEFAULT_LABELS, create_dataloaders
 from models.factory import build_model_from_checkpoint, checkpoint_architecture
-from utils.paper_loss import build_loss, prediction_logits
+from utils.paper_loss import build_loss, prediction_logits, restore_checkpoint_loss_options
 from options import build_parser
 from train_interface import resolve_device
 from utils.metrics import compute_multilabel_metrics
@@ -83,6 +83,9 @@ def main(argv=None) -> int:
     device = resolve_device(args.device)
     print(f"Preparing fold-10 inference on {device}...", flush=True)
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    loss_config = checkpoint.get("loss_config", {"name": "bce"})
+    restore_checkpoint_loss_options(args, loss_config, len(DEFAULT_LABELS))
+    print("Resolved loss_config: " + json.dumps(loss_config, allow_nan=False), flush=True)
     if checkpoint.get("labels") != list(DEFAULT_LABELS):
         raise ValueError("Checkpoint label order does not match the configured PTB-XL labels")
     name, architecture = checkpoint_architecture(checkpoint)

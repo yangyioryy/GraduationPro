@@ -15,7 +15,8 @@ from torch import nn
 from dataloader import DEFAULT_LABELS, create_dataloaders
 from models.factory import build_model, build_model_from_checkpoint, checkpoint_architecture
 from utils.clinical_prior import load_clinical_prior
-from utils.paper_loss import build_loss, prediction_logits
+from utils.paper_loss import (build_loss, prediction_logits, make_bce_loss_config,
+                             restore_checkpoint_loss_options, validate_loss_config)
 from dataloader import load_ptbxl_metadata, TRAIN_FOLDS
 from options import build_parser
 from utils.metrics import compute_multilabel_metrics
@@ -423,6 +424,7 @@ def training_class_frequencies(data_root):
 
 
 def restore_resume_options(args, checkpoint):
+    restore_checkpoint_loss_options(args, checkpoint.get("loss_config", {"name": "bce"}), len(DEFAULT_LABELS))
     name, architecture = checkpoint_architecture(checkpoint)
     if "preset" in args._explicit and args.preset != name:
         raise ValueError("Explicit --preset contradicts checkpoint architecture")
@@ -534,7 +536,12 @@ def main(argv=None) -> int:
             loss_config.update(class_frequencies=training_class_frequencies(args.data_root),
                 tau=args.tau, gamma_pos=args.gamma_pos, gamma_neg=args.gamma_neg,
                 label_smoothing=args.label_smoothing)
+        else:
+            frequencies = training_class_frequencies(args.data_root) if args.bce_positive_weight_power else None
+            loss_config = make_bce_loss_config(frequencies, args.bce_positive_weight_power)
     model_config = dict(model.model_config)
+    validate_loss_config(loss_config, len(DEFAULT_LABELS))
+    print("Resolved loss_config: " + json.dumps(loss_config, allow_nan=False), flush=True)
     criterion = build_loss(loss_config).to(device)
     optimizer_config = dict(name=args.optimizer, lr=args.learning_rate, weight_decay=args.weight_decay,
                             exclude_norm_bias=args.exclude_norm_bias_from_weight_decay)
