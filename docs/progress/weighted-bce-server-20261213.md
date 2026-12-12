@@ -7,6 +7,7 @@
 在服务器项目目录执行；先更新代码并确认已有真实 prior，不要重新生成：
 
 ```bash
+cd /home/csucp/data/yy/GraduationPro
 conda activate mssnet
 git pull --ff-only
 python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'
@@ -16,7 +17,7 @@ bash scripts/run_weighted_bce_20261213.sh --dry-run fresh value-ln-power05
 tmux new -s weighted-bce
 # 进入 tmux 后，重新激活环境并切回项目目录：
 conda activate mssnet
-cd /path/to/GraduationPro
+cd /home/csucp/data/yy/GraduationPro
 bash scripts/run_weighted_bce_20261213.sh fresh value-ln-power05
 ```
 
@@ -38,4 +39,4 @@ tail -n 3 runs/weighted-bce-20261213/value-ln-power05/train_log.jsonl
 
 这是一次候选实验，不承诺精度或召回提高。旧实验约每轮11分钟只能作估时参考；30轮约5.5小时，GPU/负载/早停会改变耗时。本地 CPU 验证不等于服务器 CUDA 训练或性能验证。
 
-本次本地已验证：真实5000点数据的小宽度模型 fresh 第1轮、resume 第2轮、2条记录推理；频率权重在保存/恢复后完全一致（约 `[1.118, 1.703, 1.755, 1.836, 2.658]`）。全宽随机初始化模型用真实输入完成有限 loss/backward，103个梯度张量全部有限；两个历史普通BCE checkpoint 的原输出逐位相等且文件SHA未变。2条推理仅用于软件检查，不代表泛化指标。证据为 `runs/weighted-bce-20261213/verification/latest.json`；尚未验证服务器 CUDA 训练或性能收益。
+本次本地完整测试套件 **245 passed**。真实5000点数据的小宽度模型已验证 fresh 第1轮、resume 第2轮、2条记录推理；频率权重在保存/恢复后完全一致（约 `[1.118, 1.703, 1.755, 1.836, 2.658]`）。全宽随机初始化模型用真实输入完成有限 loss/backward，103个梯度张量全部有限；两个历史普通BCE checkpoint 的原输出逐位相等且文件SHA未变。2条推理仅用于软件检查，不代表泛化指标。证据为 `runs/weighted-bce-20261213/verification/latest.json`；尚未验证服务器 CUDA 训练或性能收益。
